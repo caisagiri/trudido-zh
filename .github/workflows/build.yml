@@ -20,7 +20,7 @@ jobs:
           java-version: '17'
       - uses: subosito/flutter-action@v2
         with:
-          flutter-version: '3.35.7'
+          flutter-version: '3.44.9'
       - name: Apply Chinese preview
         run: |
           python3 - <<'PY'
