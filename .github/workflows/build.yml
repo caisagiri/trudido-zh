@@ -1,4 +1,4 @@
-name: Trudido ZH Test
+name: Trudido ZH 0.3
 'on':
   push:
     branches: [main]
@@ -30,8 +30,8 @@ jobs:
               s = p.read_text()
               assert old in s, file + ' has changed: ' + old
               p.write_text(s.replace(old, new))
-          patch('android/app/build.gradle.kts', 'applicationId = "com.trudido.app"', 'applicationId = "com.trudido.app.zhfold2"')
-          patch('android/app/src/main/AndroidManifest.xml', 'android:label="trudido"', 'android:label="Trudido 中文 0.2"')
+          patch('android/app/build.gradle.kts', 'applicationId = "com.trudido.app"', 'applicationId = "com.trudido.app.zhcn03"')
+          patch('android/app/src/main/AndroidManifest.xml', 'android:label="trudido"', 'android:label="Trudido 中文 0.3"')
           for file, pairs in {
             'screens/home_navigation_drawer': {'All Tasks':'全部待办','Create Folder':'新建分类','Manage Folders':'管理分类','Settings':'设置','Tasks Bin':'待办回收站'},
             'widgets/filter_chips': {'Due Today':'今日截止','Hide completed':'隐藏已完成','Show completed':'显示已完成'},
@@ -342,11 +342,1047 @@ jobs:
            p.write_text(s)
           print('Extra translations:',len(hits))
           PY
-      - run: flutter pub get
-      - run: flutter build apk --debug --flavor fdroid --target-platform android-arm64 --dart-define=IS_FDROID=true
-      - uses: actions/upload-artifact@v6
-        with:
-          name: Trudido-ZH-Fold-02
-          path: build/app/outputs/flutter-apk/app-fdroid-debug.apk
-          if-no-files-found: error
-          retention-days: 7
+      - name: Settings and security
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re,zlib
+          labels=r"""
+          notification_settings_screen 586335987
+          30:通知测试|43:测试与管理通知|49:定时测试（10 秒）|51:设置一条 10 秒后发出的通知。|60:测试通知|61:将在 10 秒后发出|67:已设置测试通知，将在 10 秒后发出|71:设置|76:取消测试通知|78:取消尚未发出的测试通知。
+          90:已取消测试通知|94:取消|116:通知如何工作|127:• 创建带有截止日期的任务时，系统会自动安排通知。\n|128:• 通知会在你指定的时间准时发出。\n|129:• 完成或删除任务后，通知会自动取消。
+          settings_screen 2172863902
+          112:实验性功能|156:在欧洲用心制作 ❤️|313:如果你喜欢 Trudido，欢迎支持我们继续开发！|321:通过 Ko-fi 支持|329:通过 Liberapay 捐赠
+          font_size_settings_screen 898376415
+          84:字号|94:忽略系统字号|96:使用自定义字号，不跟随系统设置|112:应用字号|120:自定义字号：${(_value * 100).round()}%|121:使用系统字号|160:预览|166:任务标题|169:这是当前字号下任务和笔记的显示效果。|174:小字说明与时间戳
+          202:自定义字号（90%～130%）会覆盖系统设置，类似于 Reddit 的字号调节功能。|203:开启“忽略系统字号”后，即可单独调整应用内的文字大小。
+          profile_screen 1056584358
+          74:已保存名字|93:从相册选择|101:拍照|111:移除照片|167:个人资料|220:点按更换照片|231:你的名字|232:输入你的名字|247:你的名字会显示在首页的问候语中。|260:保存更改
+          experimental_settings_screen 2258402161
+          44:关闭悬浮导航栏？|46:快捷输入栏和悬浮导航栏同时使用时可能会出现问题。|47:如要使用快捷输入栏，请关闭悬浮导航栏。|52:取消|56:关闭悬浮导航栏|83:实验性功能|93:这些功能仍在开发中，可能存在问题，请谨慎使用。|102:文件夹模板|103:管理用于创建智能文件夹的模板|119:快捷输入栏
+          121:用底部输入栏替代悬浮按钮，快速创建任务或笔记|135:笔记历史记录|137:记录笔记修改历史，支持撤销、重做和浏览历史版本|151:空间画布|153:启用可平移和缩放的笔记画布视图|167:自动完成日程|169:结束时间过后，自动将日程标记为已完成
+          personalization_screen 2761931284
+          106:关闭快捷输入栏？|108:悬浮导航栏和快捷输入栏同时使用时可能会出现问题。|109:如要使用悬浮导航栏，请关闭快捷输入栏。|118:关闭快捷输入栏|284:正在使用自定义主题|285:创建自己的主题|506:如果你喜欢 Trudido，欢迎支持我们继续开发！|653:黑客主题不支持此选项|654:德古拉主题不支持此选项|655:Solarized 主题不支持此选项
+          722:纯黑（AMOLED）|732:与 Solarized 主题不兼容|733:与此主题不兼容|739:单色主题始终开启此选项|917:蓝色|919:粉色|921:紫色|923:深紫色|925:靛蓝色|927:蓝绿色
+          929:绿色|931:浅绿色|933:青柠色|935:琥珀色|937:橙色|939:深橙色|941:棕色|943:单色|945:灰色|947:黑客
+          949:德古拉|953:蓝灰色|955:自定义|1186:蓝色|1188:粉色|1190:紫色|1192:深紫色|1194:靛蓝色|1196:蓝绿色|1198:绿色
+          1200:浅绿色|1202:青柠色|1204:琥珀色|1206:橙色|1208:深橙色|1210:棕色|1212:单色|1214:灰色|1216:黑客|1218:德古拉
+          1222:蓝灰色|1224:自定义|1272:现代几何风格的界面字体|1281:Material 默认字体|1290:更易阅读|1299:简洁中性|1308:适合代码与技术文档
+          lock_screen 902420576
+          88:验证失败次数过多，请使用 PIN 码。|112:验证失败次数过多，请使用 PIN 码。|118:生物识别失败，还可尝试 ${3 - attempts} 次。|145:PIN 码至少需要 4 位数字|183:PIN 码错误，请重试。|184:PIN 码错误|211:Trudido 已锁定|220:输入 PIN 码解锁|261:改用 PIN 码|294:解锁
+          498:确认 PIN 码|499:输入新 PIN 码|499b:创建 PIN 码|504:请再次输入相同的 PIN 码|505:请输入 4 至 6 位数字作为 PIN 码|522:PIN 码至少需要 4 位数字|571:无法保存 PIN 码|580:两次输入的 PIN 码不一致，请重试。|594:设置 PIN 码|671:确认
+          671b:继续|690:输入 PIN 码|691:输入当前 PIN 码以继续|717:PIN 码至少需要 4 位数字|754:PIN 码错误|814:取消|827:验证
+          vault_bin_screen 3008533612
+          50:清空私密回收站？|52:所有已删除的私密笔记都将被永久移除。此操作无法撤销。|57:取消|62:清空回收站|80:私密回收站|84:清空回收站|92:没有已删除的私密笔记|99:已锁定的笔记|100:内容已隐藏
+          app_lock_settings_page 219106983
+          73:创建 PIN 码|74:解锁应用时需输入此 PIN 码|93:启用指纹解锁？|95:除了 PIN 码，还要允许使用指纹解锁应用吗？|100:暂不启用|104:启用|122:验证 PIN 码|123:输入 PIN 码以关闭应用锁|133:关闭应用锁？|135:关闭后，应用将不再受 PIN 码保护。任何能使用你设备的人都可以打开 Trudido。
+          140:取消|147:关闭|160:应用锁已关闭|172:当前 PIN 码|173:输入当前 PIN 码以继续|182:新 PIN 码|183:输入新 PIN 码|190:PIN 码已更改|199:验证身份以启用指纹解锁|230:自动锁定时间
+          237:离开应用多久后自动锁定？|282:应用锁|293:启用应用锁|296:打开应用时需输入 PIN 码|297:使用 PIN 码保护应用|315:更改 PIN 码|316:更新解锁用的 PIN 码|325:指纹解锁|326:使用指纹解锁|334:自动锁定时间
+                    357:PIN 码仅安全保存在此设备上，绝不会发送到其他地方。|390:保护你的数据|399:启用应用锁后，查看任务和笔记前需输入 PIN 码或验证指纹。即使他人拿到了已解锁的手机，你的隐私也能多一层保障。
+          comprehensive_notification_settings 1637744762
+          63:通知|70:权限|79:通知权限|80:允许应用显示通知|91:精确闹钟|92:确保提醒准时送达|100:电池优化|101:关闭电池优化，确保通知正常送达|108:通知行为|112:常驻通知
+          114:划掉通知后，通知会立即重新出现。|115:只有点按“完成”或“稍后提醒”才能清除通知。|130:系统设置|134:应用通知设置|135:打开此应用的系统设置|144:电池设置|145:打开电池优化设置|152:闹钟和提醒|153:打开系统闹钟设置|186:已授权
+          186b:需授权
+          vault_setup_screen 990679974
+          65:设置“${widget.folderName}”|77:设置密码或 PIN 码，保护此私密文件夹|85:密码或 PIN 码|100:请输入密码|103:密码至少需要 4 个字符|113:确认密码|128:两次输入的密码不一致|136:使用生物识别|138:使用指纹或面部识别快速访问|153:设置私密文件夹
+          unified_settings_page 2880805424
+          91:数据已刷新，现在可以查看导入的任务了！|102:刷新失败：$e|133:提醒可靠性|144:管理影响提醒准时送达的权限和系统设置。|149:通知|154:显示提醒和稍后提醒需要此权限。|162:启用通知|164:我们会通过通知提醒你即将到期的任务和已推迟的提醒。|165:\n\n在 Android 13 及以上版本中，接下来会弹出系统权限请求。|166:申请权限
+          178:仍未启用|180:尚未授予权限。要打开系统通知设置吗？|185:取消|189:打开设置|203:精确闹钟|206:即使设备处于休眠或空闲状态，也能准时提醒。|207:正在检查…|218:允许设置精确闹钟|220:有了精确闹钟，即使设备处于休眠或待机状态，提醒也能准时触发。|221:\n\nAndroid 不会弹出权限请求。接下来将打开系统设置，请开启此权限后返回。
+          222:打开设置|235:精确闹钟仍未启用。|243:电池优化|246:关闭电池优化，确保后台提醒正常运行。|247:正在检查…|258:关闭电池优化|260:请将此应用排除在电池优化范围之外，避免提醒延迟或被取消。|261:\n\n接下来将打开系统设置，请按提示确认或将应用加入允许名单。|262:打开设置|274:电池优化仍处于开启状态。
+          282:注意事项|285:• 精确闹钟没有授权弹窗，需在系统设置中手动开启。\n|286:• 部分厂商会额外限制后台运行。如果提醒仍有延迟，请检查自启动和电池设置。|291:调试|305:已设置调试闹钟，约 2 分钟后响铃|306:调试闹钟设置失败|312:设置精确调试闹钟（2 分钟）|316:运行一次即可让系统在“闹钟和提醒”中列出此应用。|317:发布前请移除此功能。|340:暂不
+          394:已启用|395:已停用
+          editor_settings_screen 2040050431
+          34:编辑器|47:字体|58:字号|69:行距|80:段间距|83:无|95:自动弹出键盘|97:打开笔记时自动显示键盘|108:默认使用阅读模式|110:默认以阅读模式打开笔记（每篇笔记都会记住上次使用的模式）
+          135:等宽字体|137:默认（应用字体）|156:默认（应用字体）|157:与应用全局字体相同|166:现代几何风格的界面字体|175:Material 默认字体|184:更易阅读|193:简洁中性|202:适合代码与技术文档|210:等宽字体
+          211:系统等宽字体|260:字号|264:敏捷的棕色狐狸跃过了懒狗。|362:无（0 磅）
+          animation_showcase_screen 4094625346
+          68:动画演示|74:页面转场|77:共享轴转场|80:共享轴|85:淡出淡入转场|88:淡出淡入|93:容器变换|96:容器变换|106:对话框与底部面板|109:对话框动画
+          113:对话框动画|115:此对话框以淡入和缩放动画平滑显示。|120:关闭|128:底部面板动画|155:底部面板|160:此面板会从底部平滑滑入。|174:底部提示条|180:成功|183:任务已完成！|190:错误
+          193:保存失败|204:提示|207:正在同步|214:警告|217:存储空间即将用尽|230:悬浮按钮动画|236:添加任务|238:已按下悬浮按钮！|246:隐藏悬浮按钮|246b:显示悬浮按钮
+          256:卡片动画|260:已点按卡片！|266:交互式卡片|270:点按这张卡片查看按压动画。|281:标签动画|288:高优先级|295:工作|302:个人|315:计数与进度动画|332:增加
+          339:减少|360:文字动画|364:已启用|364b:已停用|373:切换：|389:可展开容器|395:可展开区域|406:此内容通过淡入淡出和尺寸变化，|407:平滑地展开和收起。|421:加载动画
+          434:隐藏加载动画|434b:显示加载动画|444:显隐动画|455:内容|458:此内容以淡入淡出和滑动动画平滑地出现或消失。|469:隐藏内容|469b:显示内容|479:列表交错动画|482:列表项将依次出现：|495:列表项 ${index + 1}
+          496:交错动画|508:重播动画|518:微光加载效果|605:本次转场效果：|618:返回
+          custom_theme_list_screen 305271760
+          108:${_zhAuto(theme)}（副本）|118:删除主题？|119:确定要删除“${_zhAuto(theme)}”吗？此操作无法撤销。|123:取消|130:删除|151:自定义主题|155:创建主题|177:还没有自定义主题|184:自行创建主题，随心调整每种颜色，|185:或导入好友分享的主题。
+          255:根据颜色自动命名|294:编辑|302:创建副本|311:删除|328:配色：|334:主色|335:辅助色
+          default_tab_settings_screen 4252423980
+          60:无法保存启动页设置|93:启动时打开|109:加载设置失败|124:重试|175:启动时打开|180:选择启动应用时打开的页面|220:显示底部导航|221:关闭后将隐藏底部标签栏和侧边导航栏|251:设置说明|260:每次打开应用时都会显示所选页面。
+          261:此设置保存在本机上，可随时更改。|280:恢复默认启动页|382:查看待办、日程和笔记概览|384:管理待办、日程和日历|386:撰写和整理笔记|404:启动页已设为“$tabName”|407:撤销|421:恢复默认设置|423:这会恢复默认启动页。|424:确定要继续吗？
+          429:取消|433:重置|446:已恢复默认启动页
+          about_screen 632507511
+          53:未找到许可文件。|68:无法打开链接|79:关于与许可|83:应用信息|86:应用名称|91:版本|96:GitHub 仓库|97:查看源代码并参与开发|107:更新日志|108:查看各版本的更新内容
+          118:许可协议|121:应用许可|122:GPL-3.0 · 查看完整许可协议|132:第三方许可|133:查看所有依赖包的许可协议|147:核心依赖|148:状态管理|149:本地数据库|150:Hive 的 Flutter 支持|152:偏好设置存储
+          156:系统路径获取|157:路径工具|159:界面与工具|160:Material You 配色|161:滑动组件|162:日历|164:瀑布流网格|169:Markdown 渲染|173:富文本编辑器|174:链接打开工具
+          175:国际化|176:UUID 生成器|177:Cupertino 图标|178:元数据注解|179:颜色选择器|180:系统分享|182:媒体与文件|183:文件选择器|184:图片选择器|185:视频播放器
+          187:视频缩略图|191:录音|192:音频播放|193:生成 PDF|194:打印 PDF|196:安全与集成|197:加密|199:安全存储|203:生物识别验证|204:密码学工具
+          205:权限|207:日历集成|217:在欧洲用心制作 ❤️|262:许可协议（GPL-3.0）|275:关闭
+          custom_theme_editor_screen 120434473
+          63:我的主题|104:主题已保存|117:更改尚未保存|118:有尚未保存的更改，要在离开前保存吗？|122:放弃更改|126:取消|133:保存|205:Material You 效果|225:按钮|245:标签
+          276:恢复自动配色|284:取消|288:应用|430:新建自定义主题|430b:编辑主题|434:保存|446:主题名称|477:请选择两种颜色。主色决定应用的整体色调，|478:辅助色用于其他元素。|497:Material You 会根据所选颜色生成细腻、协调的配色。
+          498:保存后请重启应用以查看效果。|539:浅色|544:深色|588:预览|599:预览${isDark ? "深色" : "浅色"}模式下的配色效果|613:主色|619:辅助色|659:任务示例|666:背景色和文字颜色自动生成|685:辅助色
+          715:搜索示例…|736:主色|747:辅助色|761:轮廓|791:主色|805:辅助色|1076:恢复自动配色|1109:浅色|1110:深色|1119:重置
+          1133:重置${brightnessLabel}模式的配色？|1135:这将移除${brightnessLabel}模式下的所有自定义颜色，|1136:并恢复自动配色。|1141:取消|1145:重置|1158:重置${brightnessLabel}模式的所有颜色
+          display_theme_settings_page 2961641535
+          49:关闭快捷输入栏？|51:悬浮导航栏和快捷输入栏同时使用时可能会出现问题。|52:如要使用悬浮导航栏，请关闭快捷输入栏。|57:取消|61:关闭快捷输入栏|87:主题|94:主题|104:动态取色|124:显示|129:界面
+          135:笔记|165:问候语语言|202:模糊效果|204:为浮层背景添加模糊效果（可能影响旧设备的性能）|220:悬浮导航栏|221:使用磨砂玻璃效果的悬浮导航栏|237:自动弹出键盘|239:打开笔记时自动显示键盘|256:默认使用阅读模式|258:默认以阅读模式打开笔记（每篇笔记都会记住上次使用的模式）
+          269:简体中文|270:西班牙语|271:法语|272:德语|273:意大利语|274:荷兰语|275:葡萄牙语|276:瑞典语|277:丹麦语|278:挪威语
+          279:芬兰语|280:波兰语|281:捷克语|282:匈牙利语|283:罗马尼亚语|284:土耳其语|285:乌克兰语|290:简体中文|309:主题模式|312:自动（跟随系统）
+          314:深色|315:浅色|388:黑客主题不支持此选项|389:德古拉主题不支持此选项|390:Solarized 主题不支持此选项|429:浅色|430:始终使用浅色主题|435:深色|436:始终使用深色主题|441:自动
+          442:跟随系统设置|457:纯黑（AMOLED）|467:与 Solarized 主题不兼容|468:与此主题不兼容|474:单色主题始终开启此选项|515:启动时打开|516:加载中…|520:启动时打开|521:加载设置失败|525:未知
+          529:启动时打开|591:显示底部导航|592:关闭后将隐藏底部标签栏和侧边导航栏|634:每周起始日|692:常用|703:其他|729:主题色|861:蓝色|863:粉色|865:紫色
+          867:深紫色|869:靛蓝色|871:蓝绿色|873:绿色|875:浅绿色|877:青柠色|879:琥珀色|881:橙色|883:深橙色|885:棕色
+          887:单色|889:灰色|891:黑客|893:德古拉|897:蓝灰色|899:自定义|978:选择主题色|994:标准颜色|1009:特色主题|1130:蓝色
+          1132:粉色|1134:紫色|1136:深紫色|1138:靛蓝色|1140:蓝绿色|1142:绿色|1144:浅绿色|1146:青柠色|1148:琥珀色|1150:橙色
+          1152:深橙色|1154:棕色|1156:单色|1158:灰色|1160:黑客|1162:德古拉|1166:蓝灰色|1168:自定义|1184:简体中文|1185:西班牙语
+          1186:法语|1187:德语|1188:意大利语|1189:荷兰语|1190:葡萄牙语|1191:瑞典语|1192:丹麦语|1193:挪威语|1194:芬兰语|1195:波兰语
+          1196:捷克语|1197:匈牙利语|1198:罗马尼亚语|1199:土耳其语|1200:乌克兰语|1227:选择问候语语言
+          defaults_settings_screen 413179984
+          59:无法保存启动页设置|157:加载设置失败|161:未知|239:关闭后将隐藏底部标签栏和侧边导航栏|505:笔记列表只显示标题，隐藏内容预览|673:西班牙语|674:法语|675:德语|676:意大利语|677:荷兰语
+          678:葡萄牙语|679:瑞典语|680:丹麦语|681:挪威语|682:芬兰语|683:波兰语|684:捷克语|685:匈牙利语|686:罗马尼亚语|687:土耳其语
+          688:乌克兰语|714:西班牙语|715:法语|716:德语|717:意大利语|718:荷兰语|719:葡萄牙语|720:瑞典语|721:丹麦语|722:挪威语
+          723:芬兰语|724:波兰语|725:捷克语|726:匈牙利语|727:罗马尼亚语|728:土耳其语|729:乌克兰语|772:未知|790:左滑：${_getSwipeActionName(preferences.swipeLeftAction)}，右滑：${_getSwipeActionName(preferences.swipeRightAction)}|961:12 小时制（下午 3:30）
+          963:24 小时制（15:30）|966:系统默认（${system24 ? '24 小时制' : '12 小时制'}）|1009:当前：24 小时制|1010:当前：12 小时制|1013b:12 小时制|1013c:下午 3:30|1014b:24 小时制|1119:调整颜色对比度，让内容更清晰|1130:适合大多数用户的默认对比度|1136:提高对比度，方便阅读
+          1142:最高对比度，满足无障碍需求|1196:将间距缩小 35%、字号缩小 15%，显示更多内容|1205:已开启紧凑模式|1205b:已关闭紧凑模式|1233:隐藏最近任务预览|1234:在 Android 最近任务中隐藏应用内容，保护隐私
+          """
+          def dynamic(f,s):
+              if 'DefaultTabService.getAllTabs()' in s:
+                  s=s.replace('DefaultTabService.getAllTabs()',"DefaultTabService.getAllTabs().map((id, label) => MapEntry(id, const {'overview':'概览','tasks':'任务','notes':'笔记'}[id] ?? label))")
+              if 'WeekStartUtils.getDayName(' in s:
+                  s=re.sub(r'WeekStartUtils.getDayName\((\w+)\)',r"const ['星期日','星期一','星期二','星期三','星期四','星期五','星期六'][\1.clamp(0, 6)]",s)
+                  s=s.replace("import '../utils/week_start_utils.dart';",'')
+              if f=='app_lock_settings_page':
+                  s=s.replace('option.label','_zhTimeout(option.seconds)').replace('AppLockService.getTimeoutLabel(_timeout)','_zhTimeout(_timeout)')
+                  s+="\nString _zhTimeout(int n) => const {0:'立即',30:'30 秒后',60:'1 分钟后',300:'5 分钟后',-1:'应用打开期间不锁定'}[n] ?? '$n 秒后';\n"
+              if f=='editor_settings_screen': s=s.replace("} pt'","} 磅'")
+              if f=='unified_settings_page':
+                  s=s.replace(r'$description\nStatus: ',r'$description\n状态：')
+                  s=s.replace('Text(message)',"Text(message == 'Import completed successfully' ? '导入成功' : message)").replace('Text(error)',"Text(const {'No data received':'未收到数据','Encrypted backup requires password dialog':'导入加密备份需先打开密码输入框','Password required for encrypted backup':'请输入加密备份的密码','Wrong password or corrupted backup':'密码错误或备份已损坏'}[error] ?? error.replaceFirst(RegExp(r'^Import failed: '), '导入失败：'))")
+              if f=='custom_theme_editor_screen':
+                  s=s.replace('text: _theme.name)',"text: _theme.name == 'Untitled Theme' ? '' : _theme.name)")
+                  for key in ('role.label','role.description','section.title','section.description'):
+                      s=s.replace(key,'_zhRole('+key+')')
+                  s=s.replace('              warning,','              _zhRole(warning),').replace('                  message,','                  _zhRole(message),')
+                  s+="""
+          String _zhRole(String s) => const {
+           'Theme Colors':'主题配色','Each color creates its own palette throughout the app':'每种颜色都会生成一套用于整个应用的色板',
+           'Essential':'主色','Enhanced':'辅助色',
+           'Main buttons, app bars, FABs, and active elements':'主要按钮、应用栏、悬浮按钮和已激活的控件',
+           'Secondary buttons, switches, sliders, and selections':'次要按钮、开关、滑块和选中项',
+           'This color is too close to white and may cause poor contrast in light mode':'颜色过于接近白色，浅色模式下可能对比度不足。',
+           'This color is too close to black and may cause poor contrast in dark mode':'颜色过于接近黑色，深色模式下可能对比度不足。',
+          }[s] ?? s;
+          """
+              if f=='custom_theme_list_screen':
+                  s=s.replace('customTheme.generateAutoName()', '_zhAuto(customTheme)')
+                  s+="""
+          String _zhAuto(CustomTheme theme) {
+           if (theme.name.isNotEmpty && theme.name != 'Untitled Theme') return theme.name;
+           const colors = {'White':'白色','Silver':'银色','Gray':'灰色','Charcoal':'炭灰色','Black':'黑色','Red':'红色','Orange':'橙色','Yellow':'黄色','Green':'绿色','Cyan':'青色','Blue':'蓝色','Purple':'紫色','Magenta':'品红色','Color':'彩色','Untitled Theme':'未命名主题','Custom Theme':'自定义主题'};
+           return theme.generateAutoName().split(RegExp(r', | & ')).map((v) => colors[v] ?? v).join('、');
+          }
+          """
+              return s
+
+          def apply():
+              jobs={}; pending={}; total=0
+              for row in labels.strip().splitlines():
+                  if not row[0].isdigit():
+                      f,crc=row.split(); jobs[f]=(int(crc),[])
+                  else: jobs[f][1].extend(row.split('|'))
+              for f,(crc,changes) in jobs.items():
+                  p=Path('lib/screens',f+'.dart'); lines=p.read_text(encoding='utf8').splitlines(True)
+                  old=[]; new=[]
+                  for item in changes:
+                      loc,text=item.split(':',1); i=int(loc.rstrip('bc'))-1; s=lines[i]
+                      pat=r"'.*'" if f=='defaults_settings_screen' and i==965 else r"'(?:\\.|[^'\\])*'"
+                      a,b=list(re.finditer(pat,s))[{'b':1,'c':2}.get(loc[-1],0)].span()
+                      old.append(s[a+1:b-1]); new.append(text)
+                      lines[i]=s[:a+1]+text+s[b-1:]
+                  if old==new: continue
+                  if zlib.crc32('|'.join(old).encode())!=crc: raise ValueError(f+' UI source mismatch')
+                  pending[p]=dynamic(f,''.join(lines)); total+=len(old)
+              for p,s in pending.items(): p.write_text(s,encoding='utf8')
+              print('Settings zh:',len(pending),'files,',total,'labels plus dynamic UI')
+          apply()
+          PY
+      - name: Backup and calendars
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          def patch_b():
+              pairs = r'''Encrypted Backup|加密备份
+          This backup is password protected. Enter the password to decrypt:|此备份受密码保护，请输入密码解密：
+          Password|密码
+          Confirm Password|确认密码
+          Cancel|取消
+          Passwords do not match|两次输入的密码不一致
+          Encrypt|加密
+          Decrypt|解密
+          Data refreshed - your imported tasks, notes and folders should now be visible!|数据已刷新，现在可以查看导入的待办、笔记和分类了。
+          Refresh failed: $e|刷新失败：$e
+          Auto Backup Settings|自动备份设置
+          Enable Auto Backup|启用自动备份
+          Backups run automatically|已开启自动备份
+          Backups are disabled|已关闭自动备份
+          Backups are saved to Android/data/com.trudido.app/files/AutoBackups/|备份保存至 Android/data/com.trudido.app/files/AutoBackups/
+          Backup Frequency|备份频率
+          Only when charging|仅在充电时备份
+          Saves battery life|减少耗电
+          Encryption (Optional)|加密（可选）
+          Set a password to encrypt backups. Leave empty for no encryption.|设置密码以加密备份，留空则不加密。
+          Save|保存
+          Auto backup enabled! Backing up ${AutoBackupService.getBackupFrequencyDescription(interval).toLowerCase()}${password.isNotEmpty ? ' (encrypted)' : ''}|已启用自动备份：${_zhFrequency(interval)}${password.isNotEmpty ? '（已加密）' : ''}
+          Failed to enable auto backup|无法启用自动备份
+          Auto backup disabled|已关闭自动备份
+          Loading backups...|正在加载备份…
+          No automatic backups found|未找到自动备份
+          Import Auto Backup|导入自动备份
+          Select a backup to import:|选择要导入的备份：
+          ${backup.formattedDate} • ${backup.formattedSize}|${_zhBackupDate(backup.lastModified)} • ${backup.formattedSize}
+          Import|导入
+          Confirm Import|确认导入
+          Import "${selectedBackup!.filename}"?\n\n|要导入“${selectedBackup!.filename}”吗？\n\n
+          This will replace your current data with the backup.|备份中的数据将覆盖当前数据。
+          Backup imported successfully!|备份已导入
+          Failed to import backup|备份导入失败
+          Error loading backups: $e|加载备份失败：$e
+          Choose Export Location|选择导出位置
+          Where would you like to save your backup?|要将备份保存到哪里？
+          Custom Folder|自定义文件夹
+          Choose Location|选择位置
+          Export saved to your backup folder!|导出文件已保存到备份文件夹
+          Encrypted export saved to your backup folder!|加密文件已保存到备份文件夹
+          Export failed: $e|导出失败：$e
+          Export started - choose save location|已开始导出，请选择保存位置
+          Encrypted export started - choose save location|已开始加密导出，请选择保存位置
+          Protect Backup?|要加密备份吗？
+          Would you like to encrypt this backup with a password?|要使用密码加密此备份吗？
+          • Recommended if you have vault/locked folders\n|• 如有私密或已锁定的分类，建议加密\n
+          • Protects your data if the backup file is accessed by others\n|• 即使他人拿到备份文件，也能保护你的数据\n
+          • If you forget the password, the backup cannot be restored|• 忘记密码将无法恢复备份
+          No Protection|不加密
+          Set Password|设置密码
+          Set Backup Password|设置备份密码
+          Enter a password to encrypt your backup:|请输入密码以加密备份：
+          Notes exported as markdown files!|笔记已导出为 Markdown 文件
+          No notes to export or export cancelled|没有可导出的笔记，或已取消导出
+          Import failed: $e|导入失败：$e
+          Generating PDF export...|正在生成 PDF…
+          PDF export ready! Choose where to save or share it.|PDF 已生成，请选择保存位置或分享方式。
+          No data to export or export cancelled|没有可导出的数据，或已取消导出
+          PDF export failed: $e|导出 PDF 失败：$e
+          Backup & Data|备份与数据
+          Backup and restore your tasks, categories, notes, and settings.|备份和恢复待办、分类、笔记及设置。
+          Backup Location|备份位置
+          Storage Location|存储位置
+          Custom folder selected|已选择自定义文件夹
+          Default app folder|应用默认文件夹
+          Reset to default|恢复默认设置
+          Reverted to default folder|已恢复默认文件夹
+          Backup folder updated successfully|备份文件夹已更新
+          Export|导出
+          Export All Data (JSON)|导出全部数据（JSON）
+          Save tasks, notes, and settings|保存待办、笔记和设置
+          Export as PDF|导出为 PDF
+          Create readable document of all data|将全部数据整理成便于阅读的文档
+          Export Notes (Markdown)|导出笔记（Markdown）
+          Save notes as .md files|将笔记保存为 .md 文件
+          Import Backup (JSON)|导入备份（JSON）
+          Restore from backup file|从备份文件恢复数据
+          Select your backup file|请选择备份文件
+          Import Notes (Markdown)|导入笔记（Markdown）
+          Import .md or .json files|导入 .md 或 .json 文件
+          Automatic Backup|自动备份
+          Enabled with encryption|已启用，备份已加密
+          Enabled (no encryption)|已启用，备份未加密
+          Disabled - tap to configure|未启用，点按设置
+          Configure Auto Backup|设置自动备份
+          ON|开
+          Restore from Auto Backup|从自动备份恢复
+          Import previous automatic backup|导入之前的自动备份
+          View Backup Files|查看备份文件
+          Open backup folder|打开备份文件夹
+          Automatic backups are saved to:|自动备份保存至：
+          OK|确定
+          About Backups|关于备份
+          Backup Options|备份选项
+          • JSON backups contain all data and can be restored\n|• JSON 备份包含全部数据，可用于恢复\n
+          • PDF exports create readable documents for sharing\n|• PDF 文档便于阅读和分享\n
+          • Markdown files are for notes only\n|• Markdown 文件仅用于笔记\n
+          • Automatic backups run in the background on your schedule|• 自动备份会按设定的时间在后台运行
+          Empty Bin?|要清空回收站吗？
+          All items in the bin will be permanently deleted. This cannot be undone.|回收站中的所有内容将被永久删除，此操作无法撤销。
+          Empty Bin|清空回收站
+          Bin|回收站
+          To-dos|待办
+          Events|日程
+          Notes|笔记
+          No deleted tasks|没有已删除的待办
+          No deleted events|没有已删除的日程
+          All day|全天
+          MMM d, HH:mm|M月d日 HH:mm
+          No deleted notes|没有已删除的笔记
+          Never|从不
+          1 day|1 天
+          7 days|7 天
+          14 days|14 天
+          30 days|30 天
+          60 days|60 天
+          90 days|90 天
+          $autoDeleteDays days|$autoDeleteDays 天
+          Bin Settings|回收站设置
+          Enable Bin|启用回收站
+          When off, deleting an item removes it permanently without going to the bin|关闭后，删除的内容将直接永久删除，不再移入回收站
+          Auto-delete after|自动删除时间
+          Items in the bin are permanently deleted after ${autoDeleteDays == 1 ? '1 day' : '$autoDeleteDays days'}|移入回收站 $autoDeleteDays 天后永久删除
+          Items in the bin are never automatically deleted|回收站中的内容不会自动删除
+          Note: Enabling auto-delete checks for expired items each time the app starts.|提示：开启自动删除后，每次启动应用都会检查回收站中是否有已过期的内容。
+          Auto-delete items in bin after|回收站保留期限
+          Calendar Sync|日历同步
+          Error loading calendar settings|加载日历设置失败
+          Retry|重试
+          Enable Calendar Sync|启用日历同步
+          Sync tasks with device calendar|与设备日历同步待办
+          Calendar permission required|需要日历权限
+          Calendar Permission Required|需要日历权限
+          Tap to grant permission|点按授予权限
+          Please enable calendar permission in settings|请在系统设置中开启日历权限
+          Grant|授权
+          Calendars|日历
+          Add Calendar|添加日历
+          No calendars selected|尚未选择日历
+          ${status.selectedCalendars.length} calendar(s) configured|已配置 ${status.selectedCalendars.length} 个日历
+          No writable calendars found|未找到可写入的日历
+          Found ${status.allCalendars.length} calendar(s), but all are read-only:|找到 ${status.allCalendars.length} 个日历，但均为只读：
+          • ${cal.name.isNotEmpty ? cal.name : "Unknown"} (${cal.accountName ?? ""})|• ${cal.name.isNotEmpty ? cal.name : "未知"} (${cal.accountName ?? ""})
+          Tips:\n|提示：\n
+          • If using DAVx5, open DAVx5 and sync your calendars\n|• 如果使用 DAVx5，请打开它并同步日历\n
+          • Make sure the calendar account is set to "sync"\n|• 确保已为日历账号开启同步\n
+          • Check that calendars have write access in DAVx5\n|• 检查 DAVx5 中的日历是否有写入权限\n
+          • Try refreshing this page after syncing|• 同步后尝试刷新本页
+          Refresh|刷新
+          Diagnostics|诊断
+          Sync Options|同步选项
+          Auto-Sync on Startup|启动时自动同步
+          Sync calendars when app opens|打开应用时同步日历
+          Sync Completed Tasks|同步已完成的待办
+          Include completed tasks in calendar|在日历中显示已完成的待办
+          Two-Way Sync|双向同步
+          Import calendar events as events|将日历中的日程导入应用
+          Actions|操作
+          Export Tasks to Calendar|将待办导出到日历
+          Push all tasks to primary calendar|将全部待办同步到主日历
+          Import Events from Calendars|从日历导入日程
+          Pull events from all import calendars|从所有已启用导入的日历中获取日程
+          Full Two-Way Sync|完整双向同步
+          Export tasks & import events|导出待办并导入日程
+          Maintenance|维护
+          Remove Duplicate Events|清理重复日程
+          Clean up duplicate Trudido events|清理 Trudido 创建的重复日程
+          Delete All Trudido Events|删除所有 Trudido 日程
+          Remove all exported events from calendar|从日历中删除所有已导出的日程
+          Last sync: ${_formatDateTime(status.lastSyncTime!)}|上次同步：${_formatDateTime(status.lastSyncTime!)}
+          Remove All Calendars|移除所有日历
+          Disconnect all calendars|断开与所有日历的连接
+          Calendar Diagnostics|日历诊断
+          View technical details for troubleshooting|查看技术详情以排查问题
+          Close|关闭
+          DAVx5 Integration|接入 DAVx5
+          For CalDAV sync (Nextcloud, etc.):\n|如需通过 CalDAV 同步（如 Nextcloud）：\n
+          1. Install DAVx5 from F-Droid or Play Store\n|1. 从 F-Droid 或 Play 商店安装 DAVx5\n
+          2. Add your CalDAV account in DAVx5\n|2. 在 DAVx5 中添加 CalDAV 账号\n
+          3. Sync your calendars in DAVx5\n|3. 在 DAVx5 中同步日历\n
+          4. Select the synced calendar below\n\n|4. 在下方选择已同步的日历\n\n
+          Your tasks will sync to the Android calendar, and DAVx5 handles the CalDAV sync.|待办将同步到 Android 日历，再由 DAVx5 负责 CalDAV 同步。
+          Primary|主日历
+          Set as Primary|设为主日历
+          Disable Export|停用导出
+          Enable Export|启用导出
+          Disable Import|停用导入
+          Enable Import|启用导入
+          Remove|移除
+          No writable calendars available|没有可写入的日历
+          All available calendars are already added|已添加所有可用日历
+          Select calendars for syncing. You can add work, personal, shared calendars, etc.|选择要同步的日历。你可以添加工作、个人或共享日历等。
+          Calendar ${calendar.id}|日历 ${calendar.id}
+          Synced ${result.exported} tasks to calendar|已将 ${result.exported} 条待办同步到日历
+          , imported ${result.imported.length} events|，已导入 ${result.imported.length} 条日程
+          Sync failed: $e|同步失败：$e
+          This will stop syncing tasks with all calendars. |将停止与所有日历同步待办，
+          Existing calendar events will not be deleted.|日历中已有的日程不会被删除。
+          Remove All|全部移除
+          Just now|刚刚
+          ${diff.inMinutes} min ago|${diff.inMinutes} 分钟前
+          ${diff.inHours} hours ago|${diff.inHours} 小时前
+          MMM d, yyyy HH:mm|yyyy年M月d日 HH:mm
+          Import Calendar Events|导入日历日程
+          Import events from your selected calendars as events. |将从所选日历导入日程，
+          Events exported by Trudido will be skipped.|跳过由 Trudido 导出的日程。
+          Import all events|导入所有日程
+          Past year and next 2 years|过去一年和未来两年
+          Skip previously imported|跳过已导入的日程
+          Uncheck to re-import all events|取消勾选可重新导入所有日程
+          No calendars selected for import|未选择要导入的日历
+          No new events to import|没有可导入的新日程
+          Imported $totalAdded events|已导入 $totalAdded 条日程
+          Exported ${result.exported} tasks, imported ${result.imported.length} events|已导出 ${result.exported} 条待办，导入 ${result.imported.length} 条日程
+          No primary export calendar set|尚未设置用于导出的主日历
+          This will search for duplicate events created by Trudido in 
+          "${primaryCal.name}" |将查找并删除“${primaryCal.name}”中由 Trudido 创建的重复日程，
+          and remove them, keeping only one event per task.\n\n|每条待办只保留一条日程。\n\n
+          This is useful if you accidentally synced the same tasks multiple times.|如果不小心多次同步了相同的待办，可以用此功能清理。
+          Clean Up|清理
+          Removed $deleted duplicate events|已删除 $deleted 条重复日程
+          No duplicates found|未发现重复日程
+          Cleanup failed: $e|清理失败：$e
+          This will permanently delete ALL events created by Trudido from "${primaryCal.name}".\n\n|将永久删除“${primaryCal.name}”中由 Trudido 创建的所有日程。\n\n
+          This cannot be undone. Your tasks in Trudido will not be affected.|此操作无法撤销，但不会影响 Trudido 中的待办。
+          Delete All|全部删除
+          Deleted $deleted events from calendar|已从日历删除 $deleted 条日程
+          Delete failed: $e|删除失败：$e
+          Mark Past Tasks Complete?|将已过期的待办标为完成？
+          You imported ${pastTasks.length} task${pastTasks.length == 1 ? '' : 's'} |导入的待办中有 ${pastTasks.length} 条
+          with due dates in the past.\n\n|已过截止时间。\n\n
+          Would you like to mark them as complete?|要将这些待办标为完成吗？
+          No|否
+          Mark Complete|标为完成
+          Marked ${pastTasks.length} past task${pastTasks.length == 1 ? '' : 's'} as complete|已将 ${pastTasks.length} 条已过期的待办标为完成
+          Data Management|数据管理
+          Sync tasks with Android/DAVx5 calendar|与 Android 或 DAVx5 日历同步待办
+          Import Calendar|导入日历
+          Import events from .ics file|从 .ics 文件导入日程
+          Export Calendar|导出日历
+          Export events as .ics file|将日程导出为 .ics 文件
+          No events to export|没有可导出的日程
+          Export, import and automatic backups|导出、导入和自动备份
+          Enable or disable the bin, set auto-delete|开关回收站，设置自动删除时间
+          Danger Zone|高风险操作
+          Clear tasks and reset data|清空待办和重置数据
+          These actions cannot be undone. Please proceed with caution.|以下操作无法撤销，请谨慎操作。
+          Clear Completed Tasks|清空已完成的待办
+          Remove all completed tasks (${statistics.completed} tasks)|删除所有已完成的待办（共 ${statistics.completed} 条）
+          Clear All Data|清空所有数据
+          Delete all tasks and categories|删除所有待办和分类
+          Are you sure you want to delete all completed tasks? This action cannot be undone.|确定要删除所有已完成的待办吗？此操作无法撤销。
+          Clearing completed tasks...|正在清空已完成的待办…
+          Completed tasks cleared|已清空已完成的待办
+          Clear|清空
+          Are you sure you want to delete ALL tasks and categories? This will permanently remove all your data and cannot be undone.|确定要删除所有待办和分类吗？这将永久删除你的所有数据，且无法撤销。
+          Clearing all data...|正在清空所有数据…
+          All data cleared|已清空所有数据
+          Clear All|全部清空
+          Create a folder to organize your tasks|新建分类来整理待办
+          $taskCount ${taskCount == 1 ? 'task' : 'tasks'}|$taskCount 条待办
+          Edit folder|编辑分类
+          Delete folder|删除分类
+          Error loading task counts: $error|加载待办数量失败：$error
+          Error loading folders|加载分类失败
+          Delete Folder|删除分类
+          Are you sure you want to delete this folder? |确定要删除此分类吗？
+          Tasks in this folder will be moved to the default folder.|其中的待办会移至默认分类。
+          Select Folder|选择分类
+          Manage folders|管理分类
+          Create New Folder|新建分类
+          All Folders|全部分类
+          Imported Calendars|已导入的日历
+          Show Imported Calendars|显示已导入的日历
+          ${importedTasks.length} events imported|已导入 ${importedTasks.length} 条日程
+          ${countBySource[source] ?? 0} events|${countBySource[source] ?? 0} 条日程
+          Remove calendar|移除日历
+          No Calendars Imported|尚未导入日历
+          Import an .ics file to see events in your calendar|导入 .ics 文件后即可在日历中查看日程
+          Importing calendar...|正在导入日历…
+          Could not read file|无法读取文件
+          Imported ${parseResult.todos.length} events${parseResult.calendarName != null ? ' from ${parseResult.calendarName}' : ''}|已导入 ${parseResult.todos.length} 条日程${parseResult.calendarName != null ? '（来源：${parseResult.calendarName}）' : ''}
+          No valid events found in the file|文件中没有有效日程
+          Remove Calendar|移除日历
+          Remove all events from "$source"?|要移除来自“$source”的所有日程吗？
+          Removed $deletedCount events from $source|已移除来自“$source”的 $deletedCount 条日程
+          Failed to remove events: $e|移除日程失败：$e
+          Folder Color|分类颜色
+          Note Folders|笔记分类
+          No folders yet|暂无分类
+          Create a folder to organize your notes|新建分类来整理笔记
+          Create Folder|新建分类
+          Encrypted Vault|私密分类
+          Create Note Folder|新建笔记分类
+          Folder Name|分类名称
+          Please enter a folder name|请输入分类名称
+          Description (optional)|描述（可选）
+          Encrypted Vault Folder|私密分类
+          Notes will be encrypted with AES-256|笔记将使用 AES-256 加密
+          Folder "$name" created successfully|已创建分类“$name”
+          Failed to create folder. Name may already exist.|创建分类失败，名称可能已存在。
+          Create|创建
+          Edit Folder|编辑分类
+          Encrypted Vault Folder - Encryption cannot be disabled after creation|私密分类创建后无法关闭加密
+          Folder "$name" updated successfully|已更新分类“$name”
+          Failed to update folder. Name may already exist.|更新分类失败，名称可能已存在。
+          Update|更新
+          Authentication required to delete vault folder|删除私密分类前需验证身份
+          Delete "${folder.name}"?\n\nNotes in this folder will not be deleted, but they will no longer be associated with this folder.|要删除“${folder.name}”吗？\n\n其中的笔记不会被删除，但将不再属于此分类。
+          Delete|删除
+          Folder "${folder.name}" deleted successfully|已删除分类“${folder.name}”
+          Setup Password for $folderName|为“$folderName”设置密码
+          Create a password/PIN to protect this vault folder|设置密码或 PIN 码以保护此私密分类
+          Password/PIN|密码或 PIN 码
+          Please enter a password|请输入密码
+          Password must be at least 4 characters|密码至少需 4 个字符
+          Use Biometric Shortcut|使用生物识别快捷解锁
+          Skip password with fingerprint/face recognition|使用指纹或面容识别，无需输入密码
+          Setup|设置
+          Folder Templates|分类模板
+          Error loading templates: $error|加载模板失败：$error
+          Templates help you quickly create folders with pre-configured tasks.|使用模板可快速创建包含预设待办的分类。
+          Built-in Templates|内置模板
+          Custom Templates|自定义模板
+          No custom templates yet|暂无自定义模板
+          Create templates to organize your workflows|创建模板，整理工作流程
+          New Template|新建模板
+          Modified|已修改
+          ${template.taskTemplates.length} tasks|${template.taskTemplates.length} 条待办
+          Edit|编辑
+          Duplicate|创建副本
+          Reset to Default|恢复默认设置
+          Template "${template.name}" created|已创建模板“${template.name}”
+          Template "${updatedTemplate.name}" updated|已更新模板“${updatedTemplate.name}”
+          ${template.name} (Copy)|${template.name}（副本）
+          Template "${duplicatedTemplate.name}" created|已创建模板“${duplicatedTemplate.name}”
+          Delete Template|删除模板
+          Are you sure you want to delete "${template.name}"?\n\nThis action cannot be undone.|确定要删除模板“${template.name}”吗？\n\n此操作无法撤销。
+          Template "${template.name}" deleted|已删除模板“${template.name}”
+          Reset Template|重置模板
+          Reset "${template.name}" to its original built-in version?\n\nYour customizations will be lost.|要将“${template.name}”恢复为原始内置版本吗？\n\n你的自定义设置将丢失。
+          Template "${template.name}" reset to original|已将模板“${template.name}”恢复为原始版本
+          Reset|重置'''
+              helper = r'''
+          String _zhFrequency(int hours) => const <int, String>{
+            24: '每天一次', 168: '每周一次', 336: '每两周一次', 720: '每月一次',
+          }[hours] ?? (hours % 24 == 0 ? '每 ${hours ~/ 24} 天一次' : '每 $hours 小时一次');
+
+          String _zhBackupDate(DateTime dt) {
+            final days = DateTime.now().difference(dt).inDays;
+            final time = '${dt.hour}:${dt.minute.toString().padLeft(2, '0')}';
+            if (days == 0) return '今天 $time';
+            if (days == 1) return '昨天 $time';
+            if (days > 1 && days < 7) return '$days 天前';
+            return '${dt.year}年${dt.month}月${dt.day}日';
+          }
+
+          String _zhImport(String s) {
+            const labels = <String, String>{
+              'No data received': '未收到数据',
+              'Encrypted backup requires password dialog': '需通过密码对话框解密备份',
+              'Password required for encrypted backup': '请输入密码以解密备份',
+              'Wrong password or corrupted backup': '密码错误或备份已损坏',
+              'Import completed successfully': '导入成功',
+              'Import cancelled': '已取消导入',
+              'No directory selected': '未选择文件夹',
+              'No markdown files found in the selected directory': '所选文件夹中没有 Markdown 文件',
+              'No notes imported.': '未导入任何笔记',
+            };
+            final m = RegExp(r'^Successfully imported (\d+) note\(s\)(?: \((\d+) skipped as duplicates\))?(?:\. (\d+) files had errors\.)?$').firstMatch(s);
+            if (m != null) {
+              return '已导入 ${m[1]} 条笔记'
+                  '${m[2] == null ? '' : '，跳过 ${m[2]} 条重复笔记'}'
+                  '${m[3] == null ? '' : '，${m[3]} 个文件出错'}';
+            }
+            return labels[s] ?? s.replaceFirst(RegExp(r'^(?:Mobile |Desktop )?[Ii]mport failed: '), '导入失败：')
+                .replaceFirst(RegExp(r'^No notes imported\. Errors: '), '未导入任何笔记。错误：');
+          }
+          '''
+              prefixes = tuple('data_management backup bin_ calendar_sync holiday_ folder_ notes_folder_management template_management'.split())
+              rules = sorted((x.split('|', 1) for x in pairs.splitlines()), key=lambda x: -len(x[0]))
+              for p in Path('lib/screens').glob('*.dart'):
+                  if not p.stem.startswith(prefixes):
+                      continue
+                  old = s = p.read_text(encoding='utf-8')
+                  for a,b in rules:
+                      s = s.replace("'"+a+"'", "'"+b+"'")
+                  if p.stem == 'backup_settings_page' and 'String _zhFrequency(' not in s:
+                      s = s.replace('Text(entry.key)', 'Text(_zhFrequency(entry.value))')
+                      for v in ('message','error','result.message'):
+                          s = s.replace('content: Text('+v+')', 'content: Text(_zhImport('+v+'))')
+                      s = s.rstrip()+'\n'+helper
+                  if p.stem in ('folder_management_screen','folder_selection_screen') and 'String _zhDefault(' not in s:
+                      f = 'folder!' if p.stem == 'folder_selection_screen' else 'folder'
+                      for attr in ('.name', '.description!'):
+                          v = f+attr
+                          s = s.replace(v+',', '_zhDefault('+f+'.isDefault, '+v+'),').replace('Text('+v+')','Text(_zhDefault('+f+'.isDefault, '+v+'))')
+                      s += '''
+          String _zhDefault(bool system, String value) => !system ? value : (const {
+            'Personal':'个人','Work':'工作','Shopping':'购物',
+            'Personal tasks and reminders':'个人待办和提醒',
+            'Work-related tasks and projects':'工作待办和项目',
+            'Shopping lists and purchases':'购物清单和购买记录',
+          }[value] ?? value);
+          '''
+                  if p.stem == 'template_management_screen' and 'String? _zhBuiltIn(' not in s:
+                      s = s.replace('Text(template.name)', 'Text(_zhBuiltIn(template, template.name)!)').replace('template.description ??', '_zhBuiltIn(template, template.description) ??')
+                      s += '''
+          String? _zhBuiltIn(FolderTemplate t, String? value) => !t.isBuiltIn || t.isCustomized ? value : (const {
+            'Project Workflow':'项目流程','Standard project management workflow':'标准项目管理流程',
+            'Shopping Trip':'外出购物','Organized shopping workflow':'有条理的购物流程',
+            'Travel Planning':'旅行计划','Complete travel preparation workflow':'完整的出行准备流程',
+            'Home Maintenance':'居家维护','Seasonal home maintenance checklist':'换季居家维护清单',
+            'Event Planning':'活动策划','General event organization workflow':'通用活动筹备流程',
+          }[value] ?? value);
+          '''
+                  if s != old:
+                      p.write_text(s, encoding='utf-8')
+
+          patch_b()
+          PY
+      - name: Editors and search
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          base=Path('lib')
+          labels=r'''Task updated successfully=待办已更新
+          Task created successfully=待办已创建
+          Error saving task: $e=保存待办失败：$e
+          Error saving event: $e=保存日程失败：$e
+          New Task=新建待办
+          Edit Task=编辑待办
+          Save=保存
+          Task Title=待办标题
+          Please enter a task title=请输入待办标题
+          Schedule=时间安排
+          Clear schedule=清除时间安排
+          Single=单日
+          Range=跨天
+          Select date range=选择日期范围
+          Set due date (optional)=设置截止日期（选填）
+          ${_selectedDueDate!.difference(_selectedStartDate!).inDays + 1} day${_selectedDueDate!.difference(_selectedStartDate!).inDays + 1 > 1 ? 's' : ''}=${_selectedDueDate!.difference(_selectedStartDate!).inDays + 1} 天
+          No deadline set=未设置截止日期
+          Tap to change=点击修改
+          Adjust time=调整时间
+          Export as .ICS=导出为 .ics 文件
+          What\'s happening?=有什么安排？
+          ${_reminderOffsetsMinutes.length} reminders set=已设置 ${_reminderOffsetsMinutes.length} 个提醒
+          Error loading folders: $error=加载分类失败：$error
+          Custom...=自定义…
+          $minutes min=$minutes 分钟
+          $hours ${hours == 1 ? 'hour' : 'hours'}=$hours 小时
+          $hours h $minutes min=$hours 小时 $minutes 分钟
+          ${entry.value} (ends $endTimeText)=${entry.value}（$endTimeText 结束）
+          Open menu=打开菜单
+          $selectedCount selected=已选 $selectedCount 项
+          Clear search=清空搜索
+          Move to Bin=移至回收站
+          Move $totalCount selected ${totalCount == 1 ? 'task' : 'tasks'} to bin? You can restore them later from the Bin.=将选中的 $totalCount 项移至回收站？之后可从回收站恢复。
+          Open note editor=打开笔记编辑器
+          Light mode (tap for Dark)=浅色模式，点击切换为深色
+          Dark mode (tap for Auto)=深色模式，点击跟随系统
+          Auto mode (tap for Light)=跟随系统，点击切换为浅色
+          Error loading folders=加载分类失败
+          Authentication required to access vault folder=请先验证身份，再访问私密分类
+          Any tag=不限标签
+          No tags in this scope=当前范围内没有标签
+          Remove as default view=取消默认视图
+          Set as default view=设为默认视图
+          Stop opening "$folderName" when switching to Notes tab=切换到笔记页时不再默认打开“$folderName”
+          Always open "$folderName" when switching to Notes tab=切换到笔记页时始终打开“$folderName”
+          Default view removed=已取消默认视图
+          "$folderName" set as default=已将“$folderName”设为默认视图
+          Today\'s Date=今日日期
+          Empty=留空
+          Vault locked=私密空间已锁定
+          Cancel=取消
+          Quick Note=快捷笔记
+          Quick note saved=快捷笔记已保存
+          All ${stats.total} tasks done!=已完成全部 ${stats.total} 项待办！
+          ${stats.streakDays}d streak 🔥=连续 ${stats.streakDays} 天 🔥
+          ${stats.completed} of ${stats.total} completed=已完成 ${stats.completed}/${stats.total} 项
+           · ${stats.overdue} overdue= · ${stats.overdue} 项逾期
+          ${stats.streakDays} day streak=已连续完成 ${stats.streakDays} 天
+          Error loading notes=加载笔记失败
+          Experimental=实验性功能
+          Edit Note=编辑笔记
+          New Note=新建笔记
+          Undo=撤销
+          Redo=重做
+          View history=查看历史版本
+          Export=导出
+          Hide Preview=隐藏预览
+          Show Preview=显示预览
+          Note title...\n\nStart writing your note here.\n\nType "/" for formatting, "@" to link tasks or notes.=笔记标题…\n\n在这里写下笔记。\n\n输入 / 设置格式，输入 @ 关联待办或笔记。
+          Preview will appear here=预览将显示在这里
+          Bold=粗体
+          Italic=斜体
+          Underline=下划线
+          Strikethrough=删除线
+          Heading 1=一级标题
+          Heading 2=二级标题
+          Heading 3=三级标题
+          Bullet List=无序列表
+          Numbered List=有序列表
+          Checkbox=复选框
+          Checked Box=已勾选的复选框
+          Quote=引用
+          Inline Code=行内代码
+          Code Block=代码块
+          Link=链接
+          Image=图片
+          Table=表格
+          Divider=分隔线
+          Highlight=高亮
+          Priority=优先级
+          Project=项目
+          Context=情境
+          Mark Done=标记为已完成
+          **text**=**文字**
+          *text*=*文字*
+          <u>text</u>=<u>文字</u>
+          ~~text~~=~~文字~~
+          # text=# 文字
+          ## text=## 文字
+          ### text=### 文字
+          - item=- 列表项
+          1. item=1. 列表项
+          - [ ] task=- [ ] 待办
+          - [x] done=- [x] 已完成
+          > quote=> 引用
+          `code`=`代码`
+          ```code```=```代码```
+          [text](url)=[文字](网址)
+          ![alt](url)=![替代文字](网址)
+          | col | col |=| 列 | 列 |
+          | Column 1 | Column 2 |\n|----------|----------|\n| =| 第 1 列 | 第 2 列 |\n|----------|----------|\n| 
+          +project=+项目
+          @context=@情境
+          Please enter some content for the note=请输入笔记内容
+          Note updated successfully=笔记已更新
+          Note created successfully=笔记已创建
+          Export is disabled for vault notes=私密笔记不支持导出
+          Export as PDF=导出为 PDF
+          Create a PDF of this note=将此笔记保存为 PDF 文件
+          Generating PDF...=正在生成 PDF…
+          Exported "$filename"=已导出“$filename”
+          Export failed: $e=导出失败：$e
+          Discard Changes?=放弃更改？
+          You have unsaved changes. Are you sure you want to leave without saving?=更改尚未保存，确定要直接退出吗？
+          You have unsaved changes. Do you want to discard them?=更改尚未保存，确定要放弃吗？
+          Discard=放弃
+          Untitled=无标题
+          Folder Color=分类颜色
+          Setup Password for $folderName=为“$folderName”设置密码
+          Create a password/PIN to protect this vault folder=设置密码或 PIN 码以保护此私密分类
+          Password/PIN=密码或 PIN 码
+          Please enter a password=请输入密码
+          Password must be at least 4 characters=密码至少需要 4 个字符
+          Confirm Password=确认密码
+          Passwords do not match=两次输入的密码不一致
+          Use Biometric Shortcut=使用生物识别快捷解锁
+          Skip password with fingerprint/face recognition=通过指纹或面容识别解锁，无需输入密码
+          Setup=设置
+          Create Note Folder=新建笔记分类
+          Folder Name=分类名称
+          Please enter a folder name=请输入分类名称
+          Description (optional)=描述（选填）
+          Encrypted Vault Folder=私密分类
+          Notes will be encrypted with AES-256=笔记将使用 AES-256 加密
+          Folder "$name" created successfully=已创建分类“$name”
+          Failed to create folder. Name may already exist.=创建分类失败，名称可能已存在。
+          Create=创建
+          Failed to setup vault: $e=设置
+          私密空间失败：$e
+          Setup Vault: $folderName=设置私密分类：$folderName
+          This vault folder needs a password to encrypt your notes.=请为此私密分类设置密码，用于加密笔记。
+          Setup Vault=设置私密空间
+          Sort tasks=待办排序
+          By Priority=按优先级
+          By Project=按项目
+          By Context=按情境
+          Done / Not Done=按完成状态
+          This note is empty=这条笔记没有内容
+          Authentication required to edit vault notes=请先验证身份，再编辑私密笔记
+          Unpin=取消置顶
+          Card color=卡片颜色
+          Move to Folder=移至分类
+          Retry=重试
+          (No title)=（无标题）
+          Open in editor=在编辑器中打开
+          No notes found=未找到笔记
+          ${selectedNoteIds.length} selected=已选 ${selectedNoteIds.length} 条
+          Set color=设置颜色
+          Set color for ${selectedNoteIds.length} notes=为 ${selectedNoteIds.length} 条笔记设置颜色
+          Custom=自定义
+          Custom color=自定义颜色
+          Color is too dark — pick a lighter shade=颜色太深，请选择浅一些的颜色
+          Color is too bright — pick a darker shade=颜色太亮，请选择深一些的颜色
+          Apply=应用
+          Move $count ${count == 1 ? 'note' : 'notes'} to bin? You can restore them later.=将 $count 条笔记移至回收站？之后可从回收站恢复。
+          Authentication required to access vault notes=请先验证身份，再查看私密笔记
+          Authentication required to delete vault notes=请先验证身份，再删除私密笔记
+          Note deleted successfully=笔记已删除
+          No Folder=未分类
+          Authentication required to move note to vault=请先验证身份，再将笔记移入私密空间
+          Unknown=未知分类
+          Note moved to $folderName=笔记已移至“$folderName”
+          Failed to move note=移动笔记失败
+          Column ${c + 1}=第 ${c + 1} 列
+          Add Photo=添加照片
+          Add Video=添加视频
+          Choose from Gallery=从相册选择
+          Take Photo=拍照
+          Record Video=录制视频
+          ${type.capitalize()} added successfully=已添加${const {'image':'图片','video':'视频','voice':'录音'}[type] ?? '附件'}
+          Error adding $type: $e=添加${const {'image':'图片','video':'视频','voice':'录音'}[type] ?? '附件'}失败：$e
+          Please enter a title or some content=请输入标题或正文
+          Failed to save note. Please try again.=保存笔记失败，请重试。
+          tag name=标签名称
+          Add tag=添加标签
+          Could not open link: $urlString=无法打开链接：$urlString
+          Error opening link=打开链接失败
+          Switch to Edit=切换到编辑模式
+          Switch to Read=切换到阅读模式
+          Title=标题
+          Show formatting=显示格式工具栏
+          Hide formatting=隐藏格式工具栏
+          Hide more options=收起更多选项
+          More options=更多选项
+          Drag to detach toolbar=拖动以分离工具栏
+          Type "/" for media, "@" to link tasks or notes=输入 / 插入媒体，输入 @ 关联待办或笔记
+          Drag this handle to detach the toolbar=拖动此手柄可分离工具栏
+          Insert Table=插入表格
+          Rows=行数
+          Columns=列数
+          Insert=插入
+          Search Trudido=搜索 Trudido
+          Find tasks, events, notes, folders, and settings\nTry "today", "tomorrow", "overdue", or a date=查找待办、日程、笔记、分类和设置\n试试“今天”“明天”“逾期”或具体日期
+          Recent searches=最近搜索
+          Clear=清空
+          No results found=未找到结果
+          Try different keywords=试试其他关键词
+          ${searchDate.day}.${searchDate.month}.${searchDate.year}=${searchDate.year}年${searchDate.month}月${searchDate.day}日
+          Add task for this date=为这一天添加待办
+          Tasks on this date (${tasksForDate.length})=当天待办（${tasksForDate.length}）
+          Events on this date (${eventsForDate.length})=当天日程（${eventsForDate.length}）
+          Nothing scheduled for this date=当天暂无安排
+          All day=全天
+          Switch Off Floating Navigation Bar?=关闭悬浮导航栏？
+          Quick Input Bar does not work well together with Floating Navigation Bar. =快捷输入栏和悬浮导航栏同时开启可能会影响使用。
+          To use Quick Input Bar, switch off Floating Navigation Bar.=要使用快捷输入栏，请关闭悬浮导航栏。
+          Switch Off Floating Bar=关闭悬浮导航栏
+          Switch Off Quick Input Bar?=关闭快捷输入栏？
+          Floating Navigation Bar does not work well together with Quick Input Bar. =悬浮导航栏和快捷输入栏同时开启可能会影响使用。
+          To use Floating Navigation Bar, switch off Quick Input Bar.=要使用悬浮导航栏，请关闭快捷输入栏。
+          Switch Off Quick Input Bar=关闭快捷输入栏
+          All caught up!=都处理完了！
+          No overdue tasks or events=没有逾期的待办或日程
+          Overdue=已逾期
+          Show ${total - widget.maxVisible} more=再显示 ${total - widget.maxVisible} 项'''
+          settings='''Personalization|个性化|个人资料、配色、布局与显示偏好|外观 颜色 主题 深色 浅色
+          Notifications|通知|权限、通知设置与提醒可靠性|提示 警报
+          App Lock|应用锁|使用 PIN 码或指纹保护应用|安全 密码 生物识别 身份验证
+          Data Management|数据管理|日历同步、导入、备份与数据管理|导出 恢复
+          About & Licenses|关于与许可|应用许可、第三方许可与源码仓库|许可证 授权 开源 版本 信息
+          Support Development|支持开发|赞助开发者|捐赠 捐款 咖啡 贡献
+          Experimental Features|实验性功能|试用新功能|测试 预览 实验功能
+          Theme Mode|主题模式|浅色、深色或跟随系统|外观 自动 夜间模式 暗色 黑暗模式
+          Dynamic Color|动态取色|使用 Material You 配色|动态颜色 壁纸 主题色
+          Accent Color|主题色|选择主题色|强调色 主色 颜色 自定义
+          Font|字体|选择字体|字形 排版 文字
+          Font Size|字号|调整文字大小|字体大小 缩放 大字
+          Haptic Feedback|触感反馈|点击按钮和其他控件时振动|震动 触觉反馈 触摸
+          Floating Navigation Bar|悬浮导航栏|使用磨砂玻璃效果的悬浮导航栏|浮动 底部导航 毛玻璃
+          Custom Themes|自定义主题|创建和管理主题|配色 颜色 方案
+          Profile|个人资料|设置头像和名字|照片 昵称 姓名 图片
+          Default Starting Tab|启动时打开|概览、待办或笔记|首页 启动页 默认页面 任务 标签页
+          Show Overview Tab|显示概览页|在导航栏显示概览入口|首页 隐藏 标签页
+          Default Task View|默认待办视图|列表或日历|任务 视图模式
+          Time Format|时间格式|12 小时制或 24 小时制|时钟 上午 下午 24小时 12小时
+          Week Starts On|每周起始日|设置每周的第一天|星期一 星期日 周一 周日 周起始日
+          Swipe Actions|滑动操作|设置左滑和右滑操作|手势 删除 置顶 完成
+          Compact Mode|紧凑模式|缩小间距和边距|密度 布局
+          Hide Navigation Labels|隐藏导航文字|底部导航只显示图标|导航栏 标签
+          Black Out Recents|隐藏最近任务预览|在最近任务中隐藏应用内容|黑屏 隐私 多任务 后台 应用切换
+          Contrast Level|对比度|调整界面对比度|高对比度 标准 无障碍
+          Notification Permission|通知权限|允许应用发送通知|授权 开启通知
+          Exact Alarms|精确闹钟|确保提醒准时送达|准时提醒 定时 精准闹钟
+          Battery Optimization|电池优化|关闭电池优化，确保正常接收通知|省电 后台限制 待机
+          Persistent Notifications|常驻通知|通知被清除后会再次显示|持续通知 固定通知 重新显示
+          Enable App Lock|开启应用锁|打开应用时需要输入 PIN 码|密码 启用 锁定
+          Fingerprint Unlock|指纹解锁|使用指纹解锁应用|生物识别 面容 人脸
+          Lock Timeout|自动锁定时间|设置自动锁定前的等待时间|超时 延迟 立即锁定
+          Calendar Sync|日历同步|将待办与设备日历同步|任务 系统日历
+          Import Calendar|导入日历|从 .ics 文件导入日程|假期 节假日 事件
+          Export Calendar|导出日历|将日程导出为 .ics 文件|事件
+          Backup & Data|备份与数据|导出、导入和自动备份|恢复 还原
+          Bin|回收站|开启或关闭回收站|垃圾桶 自动删除 永久删除 启用 停用
+          Clear Data|清除数据|清空待办并重置数据|删除全部 任务 危险操作
+          Folder Templates|分类模板|管理用于快速创建分类的模板|文件夹 智能分类
+          Quick Input Bar|快捷输入栏|从底部快速创建待办或笔记|快速输入 浮动按钮 任务
+          Note History|笔记历史记录|撤销、重做和查看历史版本|笔记历史 版本记录
+          Spatial Canvas|空间画布|可缩放的笔记画布视图|平移 无限画布
+          Auto-complete Events|自动完成日程|日程结束后自动标记为已完成|事件 自动完成事件'''
+          meta={a:(b,c,d) for a,b,c,d in (row.split('|') for row in settings.splitlines())}
+          def localize(m):
+              title,sub,kw=m.groups()
+              if title not in meta:return m[0]
+              cn,desc,aliases=meta[title]
+              prefix=''.join({'Personalization':'个性化','Defaults':'默认设置','Notifications':'通知','App Lock':'应用锁','Data Management':'数据管理','Experimental':'实验性功能'}[k]+' · ' for k in sub.split(' · ')[:-1])
+              s=m[0]
+              for x,y in [(title,cn),(sub,prefix+desc),(kw,kw+' '+title+' '+aliases)]:s=s.replace("'"+x+"'","'"+y+"'")
+              return s
+          p=base/'providers/settings_search_provider.dart'
+          s=p.read_text()
+          s=re.sub(r"\btitle: '([^']+)',\s*subtitle: '([^']+)',\s*icon: [^,]+,\s*keywords:\s*'([^']+)'",localize,s)
+          if s!=p.read_text():p.write_text(s)
+          D=dict(line.rsplit('=',1) for line in labels.splitlines())
+          D['==text==']='==文字=='
+          for x in ('${event.text}','${task.text}','$noteTitle'):
+              D[f'Move "{x}" to bin? You can restore it later from the Bin.']=f'将“{x}”移至回收站？之后可从回收站恢复。'
+          for x in (15,30,45):D[f'{x} min']=f'{x} 分钟'
+          for x in (1,1.5,2,3,4,8):D[f'{x} hour'+('s' if x!=1 else '')]=f'{x} 小时'
+          for key,cn,unit in [('task','待办','项'),('event','日程','项'),('note','笔记','条'),('folder','分类','个'),('setting','设置','项')]:
+              n='totalFolders' if key=='folder' else key+'Count'
+              D["$%s %s${%s == 1 ? '' : 's'}"%(n,key,n)]=f'${n} {unit}{cn}'
+              D[key.title()+'s']=cn
+          for key,cn,expr in [('Tasks','待办','filteredTasks'),('Events','日程','filteredEvents'),('Notes','笔记','notes'),('Folders','待办分类','nonVaultFolders'),('Note Folders','笔记分类','nonVaultNoteFolders'),('Settings','设置','filteredSettings'),('Tasks','待办','overdueTasks'),('Events','日程','overdueEvents')]:
+              D[key+' (${'+expr+'.length})']=cn+'（${'+expr+'.length}）'
+          stems=tuple('home_ overview edit_task event_editor note_editor note_folder_dialogs note_preview notes_screen quill task_editor unified_search'.split())
+          for p in (base/'screens').glob('*.dart'):
+              if not p.stem.startswith(stems):continue
+              original=s=p.read_text()
+              for en,cn in D.items():
+                  if en=='Notes' and p.stem.startswith('edit_task'):cn='备注'
+                  s=s.replace("'"+en+"'","'"+cn+"'")
+              s=s.replace("Text('days')","Text('天')").replace("Text('weeks')","Text('周')")
+              s=s.replace("'Start: ${DateFormatters.","'开始：${DateFormatters.")
+              s=s.replace("DateFormat('MMM d')","DateFormat('M月d日', 'zh_CN')").replace("DateFormat(use24Hour ? 'HH:mm' : 'hh:mm a')","DateFormat(use24Hour ? 'HH:mm' : 'ahh:mm', 'zh_CN')")
+              if p.stem in ('home_app_bar','unified_search_results'):
+                  x='q' if p.stem.startswith('unified') else 'value'
+                  a='searchQueryProvider.notifier).update('
+                  s=s.replace(a+x+')',a+"const {'今天':'today','明天':'tomorrow','昨天':'yesterday','逾期':'overdue','已逾期':'overdue'}["+x+'.trim()] ?? '+x+')')
+              if p.stem.startswith('unified_search') and 'Personal tasks and reminders' not in s:
+                  s=re.sub(r'(?m)^( +)folder\.name,$',r"\1const {'Personal':'个人','Work':'工作','Shopping':'购物'}[folder.name] ?? folder.name,",s,count=1)
+                  s=s.replace('Text(folder.description!)',"Text(const {'Personal tasks and reminders':'个人待办和提醒','Work-related tasks and projects':'工作待办和项目','Shopping lists and purchases':'购物清单和采购事项'}[folder.description] ?? folder.description!)",1)
+              if s!=original:p.write_text(s)
+          PY
+      - name: Shared controls and Android
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          D={}
+          def add(a,b):
+           x,y=a.split('|'),b.split('|');assert len(x)==len(y),(x[0],len(x),len(y)); D.update(zip(x,y))
+          add('ANYTIME|SCHEDULED|TODAY|Tomorrow|Today|Yesterday|This Week|This week|This month|Next month|Next week|Later|Day|All-day|All day|Overdue|Daily|Weekly|Monthly|Repeats|Total|Pending|Due Today|Progress|Great progress!|All|Task|Tasks|Event|Events|Todo|Todos|Note|Notes|Reminders|Vault','随时可做|已安排|今天|明天|今天|昨天|本周|本周|本月|下个月|下周|稍后|日|全天|全天|已逾期|每天|每周|每月|重复|总计|待完成|今日截止|进度|进展不错！|全部|待办|待办|日程|日程|待办|待办|笔记|笔记|提醒|私密空间')
+          add('Save|Cancel|Delete|Done|OK|Confirm|Apply|Allow|Clear|Close|Add|Edit|Skip|None|Copy|Preview|Restore|Use|Got it|Pin|Unpin|DELETE|UNPIN|Undo|Redo|Insert|Default|Custom|Normal|Modified|Latest|More options|Less options|Reset to Original|Pin action performed|Move to Bin|Move to Folder|Delete Task|Edit folder|Delete folder|Select Date|Select date range|Select date|No range selected|Date Range Selected|Single Date Selected|Tap a date to start|Tap once for single day, tap twice for range|No items for this day','保存|取消|删除|完成|确定|确认|应用|允许|清除|关闭|添加|编辑|跳过|无|复制|预览|恢复|使用|知道了|置顶|取消置顶|删除|取消置顶|撤销|重做|插入|默认|自定义|普通|最近修改|最新|更多选项|收起选项|恢复原样|已置顶|移至回收站|移至分类|删除待办|编辑分类|删除分类|选择日期|选择日期范围|选择日期|未选择范围|已选择日期范围|已选择单日|点选开始日期|点一次选单日，再点一次选范围|当天没有安排')
+          add('Add Reminder|Choose from presets:|Or enter custom minutes:|Minutes before due date|Maximum 525600 minutes (1 year)|Minutes cannot be negative|Please enter a number|Please enter a valid number|Reminders seem delayed. Allow unrestricted background?|Open Settings|Enable Exact Alarms|Allow Unrestricted Background|Task Reminder|At time of due date|No tasks yet|Add your first todo|Add your first event|Add quick note...|Add quick vault note...|Add task for today...|Add Task|Add to your task list|Open task editor|Task filters|Note filters|Search todos...|Task Description|Priority|Notes (Optional)|Please enter a task title|Your name|Enter your name|Change your name|English','添加提醒|选择预设时间：|或自定义提前分钟数：|提前多少分钟|最多 525600 分钟（1 年）|分钟数不能为负|请输入数字|请输入有效数字|提醒可能延迟，允许后台不受限运行吗？|打开设置|开启精确闹钟|允许后台不受限运行|待办提醒|截止时|暂无待办|添加第一条待办|添加第一条日程|快速记笔记…|快速记私密笔记…|添加今天的待办…|添加待办|加入待办清单|打开待办编辑器|筛选待办|筛选笔记|搜索待办…|待办描述|优先级|备注（选填）|请输入待办标题|你的名字|输入名字|修改名字|简体中文')
+          add('Edit History|Failed to load history|No edit history yet|Changes to this note will appear here|Clear history|Clear Edit History?|All saved edit history for this note will be permanently deleted.|View history|This note is empty|Linked by (${backlinks.length})|Results for "@$query"|Link to a todo, event or note|Press and hold to edit|Tap to preview|Gesture Guide|Tap anywhere to dismiss this guide|Quick tap on any note to see the full content with rendered markdown.|Long press on any note to jump directly into edit mode.|Not selected. Double tap to select.|Selected. Double tap to deselect.|Double tap to edit task. Long press to select.|Just now|Meeting Notes|Shopping List|Recipe Ideas|Book Quotes','编辑历史|无法加载历史记录|暂无编辑记录|这条笔记的修改记录将显示在这里|清除历史记录|清除编辑历史？|这条笔记的所有编辑记录将被永久删除。|查看历史记录|这条笔记是空的|反向链接（${backlinks.length}）|“@$query”的搜索结果|关联待办、日程或笔记|长按编辑|点击预览|手势指南|点击任意位置关闭指南|轻点笔记，查看完整的 Markdown 预览。|长按笔记，直接开始编辑。|未选中，双击选择。|已选中，双击取消选择。|双击编辑待办，长按选择。|刚刚|会议记录|购物清单|食谱灵感|读书摘录')
+          add('Bold|Italic|Underline|Strikethrough|Bullet List|Numbered List|Checklist|Clear Formatting|Code|Code Block|Code Block Language|Inline Code|Auto-detected: |Search language...|Header style|Heading 1|Heading 2|Heading 3|Header 1|Header 2|Header 3|Quote|Table|Edit Table|Row|Col|Link|Insert Link|Insert Image|Insert Video|Insert Voice Note|Link Text (optional)|Click here|Line Height|Line height|Paragraph Spacing|Paragraph spacing|Font family|Font size|Choose Font|Change Font|Increase Size|Decrease Size|Card color|Custom color|Color is too bright — pick a darker shade|Color is too dark — pick a lighter shade','粗体|斜体|下划线|删除线|无序列表|有序列表|核对清单|清除格式|代码|代码块|代码语言|行内代码|自动识别：|搜索语言…|标题样式|一级标题|二级标题|三级标题|一级标题|二级标题|三级标题|引用|表格|编辑表格|行|列|链接|插入链接|插入图片|插入视频|插入录音|链接文字（选填）|点击这里|行高|行高|段间距|段间距|字体|字号|选择字体|更换字体|增大字号|减小字号|卡片颜色|自定义颜色|颜色太亮，请选择深一点的颜色|颜色太暗，请选择浅一点的颜色')
+          add('Photo|Voice|Voice Recording|Video|Record Voice Note|Recording...|Start Recording|Stop & Save|Tap the microphone to start recording|Failed to save recording|Failed to start recording. Check microphone permission.|Image not found|Error loading image|Error loading video|Error loading media: $e|Error opening link|Error opening link: $e|Could not open link: $urlString|Error saving task: $e|Oops: $msg|Edit: ${note.title}|Preview: ${note.title}','照片|语音|录音|视频|录制语音笔记|录音中…|开始录音|停止并保存|点击麦克风开始录音|保存录音失败|无法录音，请检查麦克风权限。|找不到图片|图片加载失败|视频加载失败|媒体加载失败：$e|无法打开链接|无法打开链接：$e|无法打开链接：$urlString|保存待办失败：$e|发生错误：$msg|编辑：${note.title}|预览：${note.title}')
+          add('Create Template|Edit Template|Save Template|Template Name|Description (Optional)|Built-in|Task ${index + 1}|Template Suggestion|Available Templates:|Used ${template.useCount}x|${template.taskTemplates.length} tasks|Add Keyword|Keywords (for auto-suggestions)|Keywords help the app suggest this template when users create folders with similar names|Enter keyword (e.g., "project", "shopping")|Please add at least one task|Please enter a task description|Please enter a template name|I noticed your folder "$folderName" looks like a project! Would you like to use a template to get started?|Folder "$folderName" created successfully|Folder "$folderName" created, but template application failed|Folder "${result.folder.name}" updated successfully|Folder "$folderName" created with ${createdTodos.length} tasks from "${template.name}" template','新建模板|编辑模板|保存模板|模板名称|描述（选填）|内置|待办 ${index + 1}|推荐模板|可用模板：|已使用 ${template.useCount} 次|${template.taskTemplates.length} 条待办|添加关键词|关键词（用于自动推荐）|新建分类时，应用会根据名称中的关键词推荐此模板|输入关键词，如“项目”“购物”|请至少添加一条待办|请输入待办描述|请输入模板名称|“$folderName”看起来像一个项目，要使用模板吗？|已新建分类“$folderName”|已新建“$folderName”，但无法应用模板|已更新分类“${result.folder.name}”|已新建“$folderName”，并从“${template.name}”添加 ${createdTodos.length} 条待办')
+          add('Move "${event.text}" to bin?|Move "${holiday.name}" to bin?|Move "${todo.text}" to bin? You can restore it later from the Bin.|Move this note to bin? You can restore it later from the Bin.|Delete "${task.text}"?|$completedToday of $totalToday tasks completed|Today ${DateFormatters.formatTime(date, use24Hour: use24Hour)}|Yesterday ${DateFormatters.formatTime(date, use24Hour: use24Hour)}|Previous versions','将“${event.text}”移至回收站？|将“${holiday.name}”移至回收站？|将“${todo.text}”移至回收站？之后可从回收站恢复。|将此笔记移至回收站？之后可从回收站恢复。|删除“${task.text}”？|已完成 $completedToday / $totalToday 条待办|今天 ${DateFormatters.formatTime(date, use24Hour: use24Hour)}|昨天 ${DateFormatters.formatTime(date, use24Hour: use24Hour)}|历史版本')
+          add('Mon|Tue|Wed|Thu|Fri|Sat|Sun|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday|Every $interval days|Every $interval months|Every $interval weeks on $days|Every $interval weeks|Every $interval years|Every ${_getDayName(todo.repeatDays![0])}|Every day|Every month|Every week|Every year|Weekly on $days|Custom recurrence|Does not repeat| (until $formattedEnd)','周一|周二|周三|周四|周五|周六|周日|星期一|星期二|星期三|星期四|星期五|星期六|星期日|每 $interval 天|每 $interval 个月|每 $interval 周的$days|每 $interval 周|每 $interval 年|每${_getDayName(todo.repeatDays![0])}|每天|每月|每周|每年|每周：$days|自定义重复|不重复|（截至 $formattedEnd）')
+          add('Content added|Content cleared|Content edited|Content expanded (+${afterLen - beforeLen} chars)|Content shortened (-${beforeLen - afterLen} chars)|No change|Event not found or has been deleted|Task not found or has been deleted|Note not found or has been deleted','添加内容|清空内容|编辑内容|增加 ${afterLen - beforeLen} 个字符|减少 ${beforeLen - afterLen} 个字符|无改动|日程不存在或已删除|待办不存在或已删除|笔记不存在或已删除')
+          add(r'''Exact alarms keep reminders precise even when:\n|- Device is idle / in Doze\n|- After overnight charging\n|- During short snoozes (5-15 min)\n\n|Android requires a manual toggle. We\'ll open system settings; enable it then come back.|To prevent the system from delaying or cancelling reminders, allow the app to bypass battery optimization. |We will open the system screen; accept the prompt (or add to the allowlist), then return here.''',r'''以下情况也能准时提醒：\n|- 设备闲置或休眠时\n|- 整夜充电后\n|- 短暂推迟提醒（5～15 分钟）时\n\n|请在接下来打开的安卓系统设置中手动开启此权限，然后返回。|为避免系统延迟或取消提醒，可将本应用排除在电池优化之外。|请在系统页面中允许后台运行或加入白名单，然后返回。''')
+          D.update({"Move $count selected ${count == 1 ? 'item' : 'items'} to bin? You can restore them later.":'将选中的 $count 项移至回收站？之后可以恢复。',"$totalSelectedDayItems item${totalSelectedDayItems == 1 ? '' : 's'}":'$totalSelectedDayItems 项',"${difference.inDays} day${difference.inDays == 1 ? '' : 's'} ago":'${difference.inDays} 天前',"${difference.inHours} hour${difference.inHours == 1 ? '' : 's'} ago":'${difference.inHours} 小时前'})
+          root=Path('lib')
+          for p in [*(root/'widgets').rglob('*.dart'),root/'main.dart',*[root/(i+'.dart') for i in 'utils/week_start_utils utils/recurrence_utils utils/formatters utils/date_formatters models/note_history services/native_notification_service services/pdf_export_service'.split()]]:
+           s=p.read_text()
+           for en,cn in D.items():
+            s=s.replace("'"+en+"'","'"+cn+"'")
+           s=s.replace('"Don\'t show again"','"不再提示"').replace("What's new in v${newest.version}","v${newest.version} 更新内容")
+           for before,after in [('MMM d','M月d日'),('d MMM','M月d日'),('d MMM y','yyyy年M月d日'),('MMM d, yyyy','yyyy年M月d日'),('EEE','EEE'),('EEEE','EEEE'),('MMM dd, yyyy','yyyy年M月d日'),('EEEE, MMMM d','M月d日 EEEE'),('MMM d, y · h:mm a','yyyy年M月d日 HH:mm')]:
+            s=s.replace("DateFormat('"+before+"')","DateFormat('"+after+"', 'zh_CN')")
+           s=s.replace('DateFormat.yMMMMd()',"DateFormat.yMMMMd('zh_CN')").replace('DateFormat.E()',"DateFormat.E('zh_CN')")
+           if p.name=='calendar_view.dart':
+            s=s.replace('TableCalendar<Object>(',"TableCalendar<Object>(locale: 'zh_CN', availableCalendarFormats: const {CalendarFormat.month:'月',CalendarFormat.twoWeeks:'双周',CalendarFormat.week:'周'},").replace('headerStyle: HeaderStyle(',"headerStyle: HeaderStyle(titleTextFormatter: (day, locale) => DateFormat('yyyy年M月','zh_CN').format(day),")
+           if p.name=='hybrid_todo_item.dart':s=s.replace("text = 'PIN';","text = '置顶';").replace('} at ${DateFormatters','} ${DateFormatters').replace('${mins}m','${mins}分钟').replace('${hours}h','${hours}小时')
+           if p.name=='formatters.dart':
+            s=re.sub(r"'\$(minutes|hours|days) .*? before'",lambda m:"'提前"+''.join('$'+k+' '+{'minutes':'分钟','hours':'小时','days':'天','remHours':'小时','remMinutes':'分钟'}[k] for k in re.findall(r'\$(\w+)',m[0]))+"'",s)
+           s=s.replace('Priority: ${','优先级：${').replace('Due: ${','截止：${').replace('Tasks: ${','待办：${')
+           s=re.sub(r'(?<![\w.])(todo.priority|_priority|priority)\.toUpperCase\(\)',lambda m:"(const {'high':'高','medium':'中','low':'低','none':'无'}["+m[1]+"] ?? "+m[1]+")",s)
+           p.write_text(s)
+          p=root/'repositories/hive_folder_template_repository.dart'
+          s=p.read_text(); vals='从分类创建的模板|项目流程|标准项目管理流程|调研与规划|收集需求|制定时间表和里程碑|设计与架构|具体实施|测试与质量保障|客户评审与反馈|最终交付与文档整理|外出购物|购物流程|检查存货并列清单|查看本周优惠|去超市采购|到药店取药|整理买回的物品|出行计划|旅行准备清单|了解目的地与活动|预订机票|选择并预订住宿|安排每日行程|检查护照和证件|收拾行李|在线值机|居家维护|换季维护清单|检查并更换空气滤网|清理排水沟|测试烟雾和一氧化碳报警器|深度清洁地毯和地板|检查并密封窗户|保养暖通空调系统|活动策划|通用活动筹备流程|确定日期并拟定宾客名单|发送邀请|设计菜单并预订餐饮|购买装饰和物资|布置场地|活动当天协调|清理场地并感谢来宾'.split('|')
+          s=re.sub(r"((?:text|name|description): )'[^'\n]+'",lambda m:m[1]+"'"+vals.pop(0)+"'",s);assert not vals;p.write_text(s)
+          base=Path('android/app/src/main')
+          for p in [*(base/'kotlin').rglob('*.kt'),*(base/'res').rglob('*.xml'),base/'AndroidManifest.xml']:
+           s=p.read_text()
+           for en,cn in {'Add task':'添加待办','Toggle task':'切换完成状态','Next month':'下个月','Previous month':'上个月','No tasks':'暂无待办','Today':'今天','Heute':'今天','Morgen':'明天','Gestern':'昨天','Heute, $timeStr':'今天 $timeStr','Morgen, $timeStr':'明天 $timeStr','Done':'完成','Snooze':'稍后提醒','Task Reminder':'待办提醒','Task Reminders':'待办提醒','Time-sensitive task reminders':'需要按时送达的待办提醒','Reminder after snooze':'稍后提醒','Background Task Info':'后台任务信息','Summary & background task status':'摘要与后台任务状态','Calendar & Tasks':'日历与待办','January 2026':'2026年1月','MMMM yyyy':'yyyy年M月','EEEE, MMM d':'M月d日 EEEE'}.items():s=s.replace('"'+en+'"','"'+cn+'"')
+           if p.name=='calendar_widget.xml':
+            days=list('一二三四五六日'); s=re.sub('android:text="[MTWFS]"',lambda m:'android:text="'+days.pop(0)+'"',s)
+           s=s.replace('Display your tasks and mark them complete','查看待办并标记完成').replace('Calendar view with daily tasks','日历和每日待办')
+           p.write_text(s)
+          PY
+      - name: Date pickers and history
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          p=Path('lib/utils/week_start_utils.dart');s=p.read_text();i=s.index('import ')
+          s=s[:i]+"import 'package:flutter_localizations/flutter_localizations.dart' show MaterialLocalizationZh;\nimport 'package:intl/intl.dart' as zi;\n"+s[i:]
+          s=s.replace('extends DefaultMaterialLocalizations','extends MaterialLocalizationZh').replace('const _WeekStartMaterialLocalizations(this._firstDayOfWeekIndex);', '''_WeekStartMaterialLocalizations(this._firstDayOfWeekIndex) : super(
+           localeName:'zh_CN',fullYearFormat:zi.DateFormat.y('zh_CN'),compactDateFormat:zi.DateFormat.yMd('zh_CN'),
+           shortDateFormat:zi.DateFormat.yMMMd('zh_CN'),mediumDateFormat:zi.DateFormat.MMMEd('zh_CN'),
+           longDateFormat:zi.DateFormat.yMMMMEEEEd('zh_CN'),yearMonthFormat:zi.DateFormat.yMMMM('zh_CN'),
+           shortMonthDayFormat:zi.DateFormat.MMMd('zh_CN'),decimalFormat:zi.NumberFormat.decimalPattern('zh_CN'),
+           twoDigitZeroPaddedFormat:zi.NumberFormat('00','zh_CN'));''');p.write_text(s)
+          words=r'''Allow Notifications|允许通知
+          Enable notifications so task reminders can appear on time.|开启通知，及时收到待办提醒。
+          Still Disabled|通知仍未开启
+          Notifications are still disabled. Open system notification settings?|通知仍未开启，要打开系统通知设置吗？
+          Don\'t forget: $taskTitle|别忘了：$taskTitle
+          $taskTitle is due in ${reminderMinutes[i]} minutes|$taskTitle 将在 ${reminderMinutes[i]} 分钟后截止
+          Immediately|立即
+          After 30 seconds|30 秒后
+          After 1 minute|1 分钟后
+          After 5 minutes|5 分钟后
+          Never while app is open|应用打开时不锁定
+          Add Photo|添加照片
+          Choose from Gallery|从相册选择
+          Take Photo|拍照
+          Add Video|添加视频
+          Record Video|录制视频
+          Import failed: $e|导入失败：$e
+          Import cancelled|已取消导入
+          Mobile import failed: $e|导入失败：$e
+          Desktop import failed: $e|桌面导入失败：$e
+          No directory selected|未选择目录
+          No markdown files found in the selected directory|所选目录中没有 Markdown 文件
+          Unsupported file format|不支持此文件格式
+          Could not parse file|无法解析文件
+          Hello|你好
+          Ready to tackle your morning tasks?|今天想先做哪件事？
+          How\'s your day going so far?|今天过得怎么样？
+          What\'s your name?|怎么称呼你？
+          Time to wrap up the day!|回顾一下今天的进展吧！
+          Back to basics|返回基础工具
+          Notes Onboarding Example|笔记使用示例
+          # Weekly Standup\n\n- Discussed project progress\n- **Action items** assigned\n- Next meeting scheduled|# 每周例会\n\n- 讨论项目进度\n- 分派**待办事项**\n- 确定下次会议时间
+          - Milk\n- Eggs\n- Bread\n- *Don\'t forget* the organic apples|- 牛奶\n- 鸡蛋\n- 面包\n- *别忘记*有机苹果
+          ## Pasta Night\n\n`Ingredients`: tomatoes, basil, garlic\n\n**Preparation**: 30 minutes|## 意面晚餐\n\n`食材`：番茄、罗勒、大蒜\n\n**准备时间**：30 分钟
+          > "The only way to do great work is to love what you do."\n\nFrom Steve Jobs biography|> “成就伟大事业的唯一方法，是热爱你所做的事。”\n\n摘自《史蒂夫·乔布斯传》'''
+          for f in 'main services/native_notification_service services/media_service services/markdown_export_service services/app_lock_service widgets/greeting_header widgets/floating_note_toolbar widgets/notes_onboarding_tooltip'.split():
+           p=Path('lib/'+f+'.dart');s=p.read_text()
+           for line in words.splitlines():
+            a,b=line.split('|');s=s.replace("'"+a+"'","'"+b+"'")
+           p.write_text(s)
+          p=Path('lib/utils/note_colors.dart');s=p.read_text()
+          for a,b in zip('Default Yellow Green Blue Pink Purple Orange Teal Lime Amber'.split(),'默认 黄色 绿色 蓝色 粉色 紫色 橙色 青色 青柠色 琥珀色'.split()):s=s.replace("label: '"+a+"'","label: '"+b+"'")
+          p.write_text(s)
+          p=Path('lib/widgets/changelog_dialog.dart');s=p.read_text()
+          vals='''新增笔记空间画布，在实验性功能中开启交互式关系图|在笔记编辑器中直接管理标签|可统一配置新笔记的格式、字号和编辑偏好|搜索栏始终启用，不再提供隐藏选项|切换快速输入栏与悬浮导航栏时增加确认弹窗|修复搜索栏问题并提高稳定性|搜索支持多关键词同时匹配、日期、逾期、分类筛选和结果统计|高亮搜索结果，并显示命中关键词附近的笔记片段|重新打开应用后保留搜索记录|可在数据管理中将日程导出为标准 ICS 文件|默认设置中可开启只显示标题的紧凑笔记视图|实验性功能支持日程结束时自动标记完成|修复日历日程被导入为待办的问题（#98）|修复重启后默认待办视图设置丢失的问题|改进搜索栏界面
+          新增显示时钟、问候语和近期内容的概览页，可在默认设置中关闭|概览侧栏可自定义模块，首栏日历显示待办标记，可用加减按钮调整|个性化设置中可开启磨砂玻璃悬浮导航栏|可在编辑器工具栏或长按笔记卡片时选择强调色|笔记中输入 / 可插入表格，改进表格显示|长按笔记后可点击其他卡片多选|代码块自动识别语言，也可手动选择|默认字体改为 Inter，可在个性化设置中更换|笔记预览中的提及使用彩色显示|优先级标签改用鲜明的颜色|可在设置的关于页面查看更新记录|修复打开笔记后 Markdown 未返回预览模式的问题|修复笔记颜色未生效的问题|修复预览中行内代码显示异常|修复已删除的默认分类在重启后重新出现的问题
+          笔记工具栏可分离并自由拖动，位置会保留|新增回收站设置，可按天数自动清理|新增待办和笔记紧凑模式|实验性功能支持输入 @ 自动补全和查看反向链接|可切换笔记编辑与阅读模式|待办时间标签可直接点叉清除|点击预览卡片中的图片可全屏查看|增加不再提示选项|可选择默认笔记分类|可在安卓最近任务列表中隐藏应用内容|修复导出 PDF 时格式和内容丢失的问题|修复安卓 15 的全面屏显示问题|修复自动备份导出失败|修复富文本复选框与删除线显示异常|修复无截止日期的待办不显示的问题
+          新增已逾期分组|新增无日期分组|按逾期、今天、明天、即将到来、无日期分组|现已上架 Google Play|应用锁支持生物识别解锁|支持设置待办时长|可滑动打开侧边栏|支持用动态配色创建主题|支持 12 和 24 小时制切换|支持四种可变字体|支持批量完成过去导入的日历待办|点击通知可打开对应待办|自动备份支持密码加密|修复导入后锁定分类中的笔记无法解密的问题|修复筛选状态初始化时可能不显示待办的问题|迁移至 Riverpod 3.x|采用 Material 3 弹簧动画，更新 70 多个组件|全应用使用四种字重的 Google Sans|增加触感反馈和全局开关|新增 Google Play 构建配置，F-Droid 版本不变|移除不必要的安装应用权限
+          统一搜索待办、笔记、分类和设置|模糊搜索支持容错|支持自然语言和多种日期格式搜索|支持导入 ICS 日历|新增实验性笔记历史和版本管理|支持切换笔记网格与列表|修复通知功能|搜索不再显示私密分类|桌面小组件实时同步待办|日历小组件可选择日期并按日期新建待办|更新至 2026 年 1 月版 Material 3 设计规范|统一间距规范，替换 214 处固定值|新增个人头像和名字设置|修复含图片笔记的分享与 PDF 导出问题|使用 Material 3 标签对待办排序|改善筛选界面并修复悬浮按钮遮挡|完善空安全并兼容 Dart 3.9.2|可设置每周起始日|应用锁支持 PIN 码和生物识别|移除联网权限以加强隐私保护|新增实验性笔记格式悬浮工具栏|修复安卓导航栏遮挡笔记的问题|改用 device_calendar_plus 改进兼容性|所有源文件增加 GPL-3.0-or-later 许可声明
+          可通过 DAVx5 将日历和待办连接至安卓日历|支持导入和导出日历日期|支持日历双向同步|支持带 Markdown 快捷操作的所见即所得富文本编辑器|笔记支持导出 PDF 和打印|笔记支持录制和播放视频|图片全屏查看支持双指缩放|录音支持内置播放|笔记支持行内链接|支持显示今天、昨天和星期等相对日期|顶部菜单改为侧边栏|可自定义问候语语言|悬浮按钮可展开当前页面的快捷操作|悬浮菜单可直接创建私密笔记|侧边栏顶部可切换浅色、深色和跟随系统|新增可纵向滚动的单日时间表|私密分类支持指纹认证|重启后保留日历视图类型|待办多选支持全选|优化 Material 3 细节并统一线框图标|日期选择器增加今天、明天和下周等快捷选项|提高测试可靠性和统计稳定性|私密分类使用 AES-256-CBC 加密笔记和 SHA-256 密码哈希|切换标签页或进入后台时自动锁定私密空间|支持重复待办|预留生物识别功能，始终保留 PIN 码验证|设置中可调整字号，覆盖系统字号|长按或双击日历日期即可创建当天待办|优化日历视图的优先级标记|优先级分色：高为红色、中为黄色、低为蓝色|截止日期标签显示日期和时间|默认优先级从中改为无|主题和语言选择面板支持拖动展开|新增 Dracula 主题|点击问候语即可设置名字|主题选择器按标准与特色分类|修正法语和德语对应错误|新增 15 种 Material 3 强调色|新增单色、灰色与霓虹绿主题|危险操作移至数据与存储|首次发布|支持分类、优先级、截止日期和日历视图|支持 Markdown 格式笔记|采用 Material 3 设计，安卓 12 及以上支持动态配色|完全离线，无跟踪、无广告、无须账号'''.replace('\n','|').split('|')
+          s=re.sub(r"^      '.*',$",lambda m:"      '"+vals.pop(0)+"',",s,flags=re.M);assert not vals;p.write_text(s)
+          PY
+      - name: Check Chinese UI
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('lib/widgets/quick_progress_card.dart'); p.write_text(p.read_text().replace("Today's Progress",'今日进度'))
+          p=Path('lib/utils/date_formatters.dart'); p.write_text(p.read_text().replace("'Same day'","'当天'").replace("'$days days'","'$days 天'").replace("DateFormat('h:mm a')","DateFormat('ah:mm','zh_CN')").replace("'AM'","'上午'").replace("'PM'","'下午'").replace('$displayHour:$minuteStr $period','$period$displayHour:$minuteStr').replace('$displayHour $period','$period$displayHour'))
+          p=Path('android/app/src/main/AndroidManifest.xml'); p.write_text(p.read_text().replace('Calendar &amp; Tasks','日历与待办'))
+          for file
