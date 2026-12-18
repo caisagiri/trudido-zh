@@ -1,0 +1,2161 @@
+diff --git a/android/app/src/main/AndroidManifest.xml b/android/app/src/main/AndroidManifest.xml
+index 51fcef622913740f2b1e6bab9488d92465554b8f..4783b4e643e9710bf0c7378346edb9e024ef9ea7 100644
+--- a/android/app/src/main/AndroidManifest.xml
++++ b/android/app/src/main/AndroidManifest.xml
+@@ -26,7 +26,7 @@
+     <uses-feature android:name="android.hardware.microphone" android:required="false" />
+     
+     <application
+-        android:label="Trudido 中文 0.4"
++        android:label="Trudido 中文 0.4.1"
+         android:name="${applicationName}"
+         android:icon="@mipmap/ic_launcher"
+         android:enableOnBackInvokedCallback="true">
+diff --git a/lib/screens/home_screen.dart b/lib/screens/home_screen.dart
+index 55f8a830f05eb38a9a0d193b6af028427a1fd905..f67db64d62d86661b531664279d137d7ed15c40d 100644
+--- a/lib/screens/home_screen.dart
++++ b/lib/screens/home_screen.dart
+@@ -156,22 +156,39 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
+     // Use logical window width rather than hardware model or physical pixels.
+     final isExpanded = MediaQuery.sizeOf(context).width >= 600;
+     final tabs = [
+-      OverviewTab(expanded: isExpanded, quickInput: useQuickInputBar),
++      OverviewTab(
++        expanded: isExpanded,
++        quickInput: useQuickInputBar,
++        onCreateTodo: showAddTaskDialog,
++        onCreateEvent: showAddEventDialog,
++        onCreateNote: createNewNote,
++        onCreateVaultNote: createVaultNote,
++      ),
+       const TodoListTab(),
+       const NotesScreen(),
+     ];
+ 
++    final hasOpenFabMenu = fabMenuExpanded && !(isExpanded && currentTab == 0);
++    if (fabMenuExpanded && !hasOpenFabMenu) {
++      WidgetsBinding.instance.addPostFrameCallback((_) {
++        if (mounted &&
++            MediaQuery.sizeOf(context).width >= 600 &&
++            ref.read(currentTabProvider) == 0) {
++          ref.read(fabMenuExpandedProvider.notifier).update(false);
++        }
++      });
++    }
+     return PopScope(
+       canPop:
+           !isSearchMode &&
+           selectedNoteFolderId == null &&
+-          !fabMenuExpanded &&
++          !hasOpenFabMenu &&
+           !notesMultiSelectMode &&
+           !tasksMultiSelectMode,
+       onPopInvokedWithResult: (didPop, result) async {
+         if (didPop) return;
+ 
+-        if (fabMenuExpanded) {
++        if (hasOpenFabMenu) {
+           ref.read(fabMenuExpandedProvider.notifier).update(false);
+           return;
+         }
+@@ -345,19 +362,19 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
+               : null,
+         ),
+         // Backdrop overlay (only for FAB menu mode)
+-        if (!useQuickInputBar && !ref.watch(searchModeProvider))
++        if (!expandedOverview &&
++            !useQuickInputBar &&
++            !ref.watch(searchModeProvider))
+           const FabMenuScreenBackdrop(),
+-        // FAB (only for FAB menu mode, not for Quick Input Bar mode)
+-        if (!useQuickInputBar && !ref.watch(searchModeProvider))
++        // Expanded overview has contextual creation actions instead.
++        if (!expandedOverview &&
++            !useQuickInputBar &&
++            !ref.watch(searchModeProvider))
+           Builder(
+             builder: (context) {
+               final safeBottom = MediaQuery.viewPaddingOf(context).bottom;
+ 
+-              // The short navigation capsule leaves room for the overview FAB.
+-              final fabBottom =
+-                  reserveOverviewNavSpace && !hideBottomNav && floatingNav
+-                  ? (16.0 + safeBottom)
+-                  : hideBottomNav
++              final fabBottom = hideBottomNav
+                   ? (24.0 + safeBottom)
+                   : (130.0 + safeBottom);
+               final viewToggleBottom = fabBottom + 64.0;
+diff --git a/lib/screens/overview_tab.dart b/lib/screens/overview_tab.dart
+index 516922f92115abe7d5d8203bdbf63b5a7b0abbd8..ed0b10602f9e6be8026a21162cb606d904a8a26f 100644
+--- a/lib/screens/overview_tab.dart
++++ b/lib/screens/overview_tab.dart
+@@ -46,6 +46,8 @@ import '../screens/event_editor_screen.dart';
+ import '../screens/quill_note_editor_screen.dart';
+ import '../screens/personalization_screen.dart';
+ import 'folder_management_screen.dart';
++import 'note_folder_dialogs.dart';
++import '../widgets/create_folder_dialog.dart';
+ import 'notes_folder_management_screen.dart';
+ import '../screens/comprehensive_notification_settings.dart';
+ import '../screens/app_lock_settings_page.dart';
+@@ -71,8 +73,8 @@ final liveTimeProvider = StreamProvider<DateTime>((ref) async* {
+   }
+ });
+ 
+-/// Shows up to 5 incomplete todos sorted by due date (soonest first), then no-date.
+-final overviewTodosProvider = Provider<List<Todo>>((ref) {
++/// Unfinished tasks in due date order; the narrow home still previews five.
++final expandedOverviewTodosProvider = Provider<List<Todo>>((ref) {
+   final tasks = ref.watch(incompleteTasksProvider);
+   final sorted = [...tasks]
+     ..sort((a, b) {
+@@ -81,7 +83,11 @@ final overviewTodosProvider = Provider<List<Todo>>((ref) {
+       if (b.dueDate == null) return -1;
+       return a.dueDate!.compareTo(b.dueDate!);
+     });
+-  return sorted.take(5).toList();
++  return sorted;
++});
++
++final overviewTodosProvider = Provider<List<Todo>>((ref) {
++  return ref.watch(expandedOverviewTodosProvider).take(5).toList();
+ });
+ 
+ /// Shows up to 5 upcoming / ongoing events that haven't ended yet.
+@@ -169,11 +175,19 @@ final overviewFolderShortcutsProvider = Provider<List<_FolderShortcut>>((ref) {
+ class OverviewTab extends ConsumerStatefulWidget {
+   final bool expanded;
+   final bool quickInput;
++  final VoidCallback? onCreateTodo;
++  final VoidCallback? onCreateEvent;
++  final VoidCallback? onCreateNote;
++  final VoidCallback? onCreateVaultNote;
+ 
+   const OverviewTab({
+     super.key,
+     this.expanded = false,
+     this.quickInput = false,
++    this.onCreateTodo,
++    this.onCreateEvent,
++    this.onCreateNote,
++    this.onCreateVaultNote,
+   });
+ 
+   static const _sectionLabels = {
+@@ -280,107 +294,138 @@ class _OverviewTabState extends ConsumerState<OverviewTab>
+   }
+ 
+   Widget _buildExpandedOverview(BuildContext context) {
+-    final spacing = ref.watch(adaptiveSpacingProvider);
+-    // Quick input overlays the body; keep the last card reachable even when
+-    // the field uses two lines. The scaffold reserves the navigation height.
+-    final bottom = widget.quickInput
++    final quickInputSpace = widget.quickInput
+         ? MediaQuery.textScalerOf(context).scale(48) + 44
+-        : spacing.s16;
+-
+-    return LayoutBuilder(
+-      builder: (context, constraints) {
+-        final minCardHeight = ((constraints.maxHeight - bottom - 146) / 2)
+-            .clamp(0.0, 260.0)
+-            .toDouble();
+-        Widget quadrant(String name, Widget child) => ConstrainedBox(
+-          key: ValueKey('overview-$name'),
+-          constraints: BoxConstraints(minHeight: minCardHeight),
+-          child: _BentoCard(child: child),
+-        );
+-        return ListView(
+-          key: const PageStorageKey('overview-expanded'),
+-          physics: const BouncingScrollPhysics(),
+-          padding: spacing.insets16.copyWith(bottom: bottom),
+-          children: [
+-            Center(
+-              child: ConstrainedBox(
+-                constraints: const BoxConstraints(maxWidth: 1040),
+-                child: Column(
++        : 0.0;
++    return SafeArea(
++      top: false,
++      child: Padding(
++        padding: EdgeInsets.fromLTRB(12, 2, 12, 8 + quickInputSpace),
++        child: Center(
++          child: ConstrainedBox(
++            constraints: const BoxConstraints(maxWidth: 1040),
++            child: LayoutBuilder(
++              builder: (context, constraints) {
++                final fixed =
++                    constraints.maxHeight >= 390 &&
++                    MediaQuery.textScalerOf(context).scale(16) <= 21;
++                Widget quadrant(
++                  String name,
++                  VoidCallback? onCreate,
++                  Widget child,
++                ) => _BentoCard(
++                  key: ValueKey('overview-$name'),
++                  padding: const EdgeInsets.fromLTRB(8, 2, 8, 6),
++                  onCreate: onCreate,
++                  child: child,
++                );
++                final todos = quadrant(
++                  'todos',
++                  widget.onCreateTodo,
++                  _TodosSection(
++                    onCreate: widget.onCreateTodo,
++                    scrollContents: fixed,
++                  ),
++                );
++                final events = quadrant(
++                  'events',
++                  widget.onCreateEvent,
++                  _EventsSection(
++                    onCreate: widget.onCreateEvent,
++                    scrollContents: fixed,
++                  ),
++                );
++                final notes = quadrant(
++                  'notes',
++                  widget.onCreateNote,
++                  _LatestNotesSection(
++                    onCreate: widget.onCreateNote,
++                    onCreateVault: widget.onCreateVaultNote,
++                    scrollContents: fixed,
++                  ),
++                );
++                final folders = quadrant(
++                  'folders',
++                  _createFolder,
++                  _FolderShortcutsSection(
++                    onCreate: _createFolder,
++                    scrollContents: fixed,
++                  ),
++                );
++                final summary = _OverviewSummary(
++                  onSettings: _showQuickSettings,
++                );
++                const gap = SizedBox(height: 8, width: 8);
++                Widget row(Widget a, Widget b) => Row(
++                  crossAxisAlignment: fixed
++                      ? CrossAxisAlignment.stretch
++                      : CrossAxisAlignment.start,
+                   children: [
+-                    Row(
+-                      crossAxisAlignment: CrossAxisAlignment.start,
+-                      children: [
+-                        Expanded(child: _OverviewSummary()),
+-                        IconButton(
+-                          tooltip: '快捷设置',
+-                          icon: const Icon(Icons.settings_outlined),
+-                          onPressed: () => showModalBottomSheet<void>(
+-                            context: context,
+-                            useSafeArea: true,
+-                            builder: (_) => SafeArea(
+-                              top: false,
+-                              child: Padding(
+-                                padding: spacing.insets16,
+-                                child: _BentoCard(
+-                                  child: _RecentSettingsSection(),
+-                                ),
+-                              ),
+-                            ),
+-                          ),
+-                        ),
+-                      ],
+-                    ),
+-                    SizedBox(height: spacing.s16),
+-                    Table(
+-                      columnWidths: {1: FixedColumnWidth(spacing.s16)},
+-                      defaultVerticalAlignment:
+-                          TableCellVerticalAlignment.intrinsicHeight,
+-                      children: [
+-                        TableRow(
+-                          children: [
+-                            quadrant(
+-                              'todos',
+-                              const _TodosSection(preview: true),
+-                            ),
+-                            const SizedBox.shrink(),
+-                            quadrant(
+-                              'events',
+-                              const _EventsSection(preview: true),
+-                            ),
+-                          ],
+-                        ),
+-                        TableRow(
+-                          children: [
+-                            SizedBox(height: spacing.s16),
+-                            const SizedBox.shrink(),
+-                            const SizedBox.shrink(),
+-                          ],
+-                        ),
+-                        TableRow(
+-                          children: [
+-                            quadrant(
+-                              'notes',
+-                              const _LatestNotesSection(preview: true),
+-                            ),
+-                            const SizedBox.shrink(),
+-                            quadrant(
+-                              'folders',
+-                              const _FolderShortcutsSection(preview: true),
+-                            ),
+-                          ],
+-                        ),
+-                      ],
+-                    ),
++                    Expanded(child: a),
++                    gap,
++                    Expanded(child: b),
+                   ],
+-                ),
+-              ),
++                );
++                if (!fixed) {
++                  // Short windows and large type get one page scroller only.
++                  return ListView(
++                    key: const PageStorageKey('overview-expanded-fallback'),
++                    primary: false,
++                    padding: EdgeInsets.zero,
++                    children: [
++                      summary,
++                      gap,
++                      row(todos, events),
++                      gap,
++                      row(notes, folders),
++                    ],
++                  );
++                }
++                return Column(
++                  children: [
++                    summary,
++                    gap,
++                    Expanded(flex: 11, child: row(todos, events)),
++                    gap,
++                    Expanded(flex: 9, child: row(notes, folders)),
++                  ],
++                );
++              },
+             ),
+-          ],
+-        );
+-      },
++          ),
++        ),
++      ),
+     );
+   }
+ 
++  void _showQuickSettings() {
++    final spacing = ref.read(adaptiveSpacingProvider);
++    showModalBottomSheet<void>(
++      context: context,
++      useSafeArea: true,
++      builder: (_) => SafeArea(
++        top: false,
++        child: Padding(
++          padding: spacing.insets16,
++          child: _BentoCard(child: _RecentSettingsSection()),
++        ),
++      ),
++    );
++  }
++
++  Future<void> _createFolder() async {
++    final notes = await _pickOverviewFolderType(context, create: true);
++    if (!mounted || notes == null) return;
++    if (notes) {
++      await showCreateNoteFolderDialog(context, ref);
++    } else {
++      await showDialog<void>(
++        context: context,
++        builder: (_) => const CreateFolderDialog(),
++      );
++    }
++  }
++
+   Widget _buildSection(String section) {
+     switch (section) {
+       case 'clock':
+@@ -538,30 +583,111 @@ class _StaggeredEntrance extends StatelessWidget {
+ // Clock
+ // ---------------------------------------------------------------------------
+ class _OverviewSummary extends ConsumerWidget {
++  const _OverviewSummary({required this.onSettings});
++  final VoidCallback onSettings;
++
+   @override
+   Widget build(BuildContext context, WidgetRef ref) {
+     final stats = ref.watch(taskStatisticsProvider);
++    final now = ref.watch(liveTimeProvider).value ?? DateTime.now();
++    final prefs = ref.watch(preferencesStateProvider);
++    final userName = ref.watch(userNameProvider);
+     final theme = Theme.of(context);
+-    return Wrap(
+-      spacing: 24,
+-      runSpacing: 8,
+-      crossAxisAlignment: WrapCrossAlignment.center,
++    final scheme = theme.colorScheme;
++    final use24Hour = prefs.resolveUse24Hour(
++      MediaQuery.alwaysUse24HourFormatOf(context),
++    );
++    final time = DateFormat(
++      use24Hour ? 'HH:mm' : 'ahh:mm',
++      'zh_CN',
++    ).format(now);
++    final date = DateFormat('M月d日 EEEE', 'zh_CN').format(now);
++    final greeting = GreetingService.getGreeting(
++      hour: now.hour,
++      languageIndex: prefs.greetingLanguage,
++      userName: userName,
++    );
++    final percent = (stats.completionRate * 100).round();
++    final details = '$percent% · 已完成 ${stats.completed}/${stats.total} 项';
++    return Row(
+       children: [
+-        const _ClockSection(compact: true),
+-        const _GreetingSection(compact: true),
+-        Column(
+-          mainAxisSize: MainAxisSize.min,
+-          crossAxisAlignment: CrossAxisAlignment.start,
+-          children: [
+-            Text('待办进度', style: theme.textTheme.titleSmall),
+-            Text(
+-              '已完成 ${stats.completed}/${stats.total} 项'
+-              '${stats.overdue > 0 ? ' · ${stats.overdue} 项逾期' : ''}',
+-              style: theme.textTheme.bodySmall?.copyWith(
+-                color: theme.colorScheme.onSurfaceVariant,
++        Expanded(
++          child: Column(
++            crossAxisAlignment: CrossAxisAlignment.start,
++            children: [
++              Wrap(
++                crossAxisAlignment: WrapCrossAlignment.center,
++                spacing: 10,
++                children: [
++                  Text(
++                    time,
++                    style: theme.textTheme.titleLarge?.copyWith(
++                      color: scheme.primary,
++                    ),
++                  ),
++                  InkWell(
++                    onTap: () => const _GreetingSection()._showNameDialog(
++                      context,
++                      ref,
++                      userName,
++                    ),
++                    child: Text(
++                      greeting,
++                      maxLines: 1,
++                      overflow: TextOverflow.ellipsis,
++                      style: theme.textTheme.titleMedium?.copyWith(
++                        color: scheme.primary,
++                        fontWeight: FontWeight.w700,
++                      ),
++                    ),
++                  ),
++                ],
++              ),
++              Text(
++                date,
++                style: theme.textTheme.bodySmall?.copyWith(
++                  color: scheme.onSurfaceVariant,
++                ),
++              ),
++            ],
++          ),
++        ),
++        const SizedBox(width: 8),
++        SizedBox.square(
++          dimension: 32,
++          child: TweenAnimationBuilder<double>(
++            tween: Tween(begin: 0, end: stats.completionRate),
++            duration: const Duration(milliseconds: 350),
++            builder: (_, value, _) => CustomPaint(
++              painter: _ArcProgressPainter(
++                progress: value,
++                trackColor: scheme.surfaceContainerHighest,
++                startColor: scheme.primary,
++                endColor: scheme.tertiary,
++                strokeWidth: 4,
+               ),
+             ),
+-          ],
++          ),
++        ),
++        const SizedBox(width: 8),
++        Flexible(
++          child: Column(
++            crossAxisAlignment: CrossAxisAlignment.start,
++            children: [
++              Text('待办进度', style: theme.textTheme.titleSmall),
++              Text(
++                details,
++                style: theme.textTheme.bodySmall?.copyWith(
++                  color: scheme.onSurfaceVariant,
++                ),
++              ),
++            ],
++          ),
++        ),
++        IconButton(
++          tooltip: '快捷设置',
++          onPressed: onSettings,
++          icon: const Icon(Icons.settings_outlined),
+         ),
+       ],
+     );
+@@ -569,8 +695,7 @@ class _OverviewSummary extends ConsumerWidget {
+ }
+ 
+ class _ClockSection extends ConsumerWidget {
+-  final bool compact;
+-  const _ClockSection({this.compact = false});
++  const _ClockSection();
+ 
+   @override
+   Widget build(BuildContext context, WidgetRef ref) {
+@@ -581,7 +706,10 @@ class _ClockSection extends ConsumerWidget {
+     final preferences = ref.watch(preferencesStateProvider);
+     final systemUse24Hour = MediaQuery.of(context).alwaysUse24HourFormat;
+     final use24Hour = preferences.resolveUse24Hour(systemUse24Hour);
+-    final timeStr = DateFormat(use24Hour ? 'HH:mm' : 'ahh:mm', 'zh_CN').format(now);
++    final timeStr = DateFormat(
++      use24Hour ? 'HH:mm' : 'ahh:mm',
++      'zh_CN',
++    ).format(now);
+     final dateStr = DateFormat('M月d日 EEEE', 'zh_CN').format(now);
+ 
+     return Padding(
+@@ -591,15 +719,11 @@ class _ClockSection extends ConsumerWidget {
+         children: [
+           Text(
+             timeStr,
+-            style:
+-                (compact
+-                        ? theme.textTheme.headlineMedium
+-                        : theme.textTheme.displayMedium)
+-                    ?.copyWith(
+-                      fontWeight: FontWeight.w200,
+-                      color: colorScheme.primary,
+-                      letterSpacing: 2,
+-                    ),
++            style: theme.textTheme.displayMedium?.copyWith(
++              fontWeight: FontWeight.w200,
++              color: colorScheme.primary,
++              letterSpacing: 2,
++            ),
+           ),
+           SizedBox(height: spacing.s2),
+           Text(
+@@ -619,8 +743,7 @@ class _ClockSection extends ConsumerWidget {
+ // Greeting
+ // ---------------------------------------------------------------------------
+ class _GreetingSection extends ConsumerWidget {
+-  final bool compact;
+-  const _GreetingSection({this.compact = false});
++  const _GreetingSection();
+ 
+   @override
+   Widget build(BuildContext context, WidgetRef ref) {
+@@ -652,25 +775,18 @@ class _GreetingSection extends ConsumerWidget {
+           children: [
+             Text(
+               greeting,
+-              maxLines: compact ? 1 : null,
+-              overflow: compact ? TextOverflow.ellipsis : null,
+-              style:
+-                  (compact
+-                          ? theme.textTheme.titleMedium
+-                          : theme.textTheme.headlineSmall)
+-                      ?.copyWith(
+-                        fontWeight: FontWeight.w700,
+-                        color: colorScheme.primary,
+-                      ),
++              style: theme.textTheme.headlineSmall?.copyWith(
++                fontWeight: FontWeight.w700,
++                color: colorScheme.primary,
++              ),
+             ),
+-            if (!compact) SizedBox(height: spacing.s4),
+-            if (!compact)
+-              Text(
+-                subtitle,
+-                style: theme.textTheme.bodyMedium?.copyWith(
+-                  color: colorScheme.onSurfaceVariant,
+-                ),
++            SizedBox(height: spacing.s4),
++            Text(
++              subtitle,
++              style: theme.textTheme.bodyMedium?.copyWith(
++                color: colorScheme.onSurfaceVariant,
+               ),
++            ),
+           ],
+         ),
+       ),
+@@ -913,35 +1029,40 @@ void _openOverviewList(WidgetRef ref, String type) {
+ }
+ 
+ class _TodosSection extends ConsumerWidget {
+-  final bool preview;
+-  const _TodosSection({this.preview = false});
++  final VoidCallback? onCreate;
++  final bool scrollContents;
++  const _TodosSection({this.onCreate, this.scrollContents = false});
++  bool get preview => onCreate != null;
+ 
+   @override
+   Widget build(BuildContext context, WidgetRef ref) {
+-    final todos = ref.watch(overviewTodosProvider);
++    final todos = ref.watch(
++      preview ? expandedOverviewTodosProvider : overviewTodosProvider,
++    );
+     final spacing = ref.watch(adaptiveSpacingProvider);
+ 
+-    return Column(
+-      crossAxisAlignment: CrossAxisAlignment.start,
++    return _OverviewSectionBody(
++      name: 'todos',
++      onCreate: onCreate,
++      scrollContents: scrollContents,
++      emptyPrompt: todos.isEmpty ? '添加新待办' : null,
++      narrowGap: spacing.s8,
++      header: _SectionHeader(
++        onCreate: onCreate,
++        title: '待办事项',
++        icon: Icons.checklist,
++        compact: preview,
++        onSeeAll: () => preview
++            ? _openOverviewList(ref, 'tasks_only')
++            : ref.read(currentTabProvider.notifier).setTab(1),
++      ),
+       children: [
+-        _SectionHeader(
+-          title: '待办事项',
+-          icon: Icons.checklist,
+-          compact: preview,
+-          onSeeAll: () => preview
+-              ? _openOverviewList(ref, 'tasks_only')
+-              : ref.read(currentTabProvider.notifier).setTab(1),
+-        ),
+-        SizedBox(height: spacing.s8),
+-        if (todos.isEmpty)
+-          _EmptyCard(
+-            icon: Icons.check_circle_outline,
+-            message: '待办都完成了！',
+-          )
++        if (todos.isEmpty && !preview)
++          _EmptyCard(icon: Icons.check_circle_outline, message: '待办都完成了！')
+         else
+-          ...(preview ? todos.take(2) : todos).map(
++          ...todos.map(
+             (todo) => Padding(
+-              padding: EdgeInsets.only(bottom: spacing.s4),
++              padding: EdgeInsets.only(bottom: preview ? 0 : spacing.s4),
+               child: HybridTodoItem(
+                 todo: todo,
+                 overviewPreview: preview,
+@@ -974,8 +1095,10 @@ class _TodosSection extends ConsumerWidget {
+ // Upcoming Events
+ // ---------------------------------------------------------------------------
+ class _EventsSection extends ConsumerWidget {
+-  final bool preview;
+-  const _EventsSection({this.preview = false});
++  final VoidCallback? onCreate;
++  final bool scrollContents;
++  const _EventsSection({this.onCreate, this.scrollContents = false});
++  bool get preview => onCreate != null;
+ 
+   @override
+   Widget build(BuildContext context, WidgetRef ref) {
+@@ -989,22 +1112,26 @@ class _EventsSection extends ConsumerWidget {
+     final timeFormat = DateFormat(use24Hour ? 'HH:mm' : 'ahh:mm', 'zh_CN');
+     final dateFormat = DateFormat('M月d日', 'zh_CN');
+ 
+-    return Column(
+-      crossAxisAlignment: CrossAxisAlignment.start,
++    return _OverviewSectionBody(
++      name: 'events',
++      onCreate: onCreate,
++      scrollContents: scrollContents,
++      emptyPrompt: events.isEmpty ? '添加新日程' : null,
++      narrowGap: spacing.s8,
++      header: _SectionHeader(
++        onCreate: onCreate,
++        title: '近期日程',
++        icon: Icons.event,
++        compact: preview,
++        onSeeAll: () => preview
++            ? _openOverviewList(ref, 'events_only')
++            : ref.read(currentTabProvider.notifier).setTab(1),
++      ),
+       children: [
+-        _SectionHeader(
+-          title: '近期日程',
+-          icon: Icons.event,
+-          compact: preview,
+-          onSeeAll: () => preview
+-              ? _openOverviewList(ref, 'events_only')
+-              : ref.read(currentTabProvider.notifier).setTab(1),
+-        ),
+-        SizedBox(height: spacing.s8),
+-        if (events.isEmpty)
++        if (events.isEmpty && !preview)
+           _EmptyCard(icon: Icons.event_available, message: '近期没有日程')
+         else
+-          ...(preview ? events.take(2) : events).map((event) {
++          ...events.map((event) {
+             final eventColor = event.color != null
+                 ? Color(event.color!)
+                 : colorScheme.tertiary;
+@@ -1042,11 +1169,11 @@ class _EventsSection extends ConsumerWidget {
+                     child: Row(
+                       children: [
+                         Container(width: 4, color: eventColor),
+-                        SizedBox(width: spacing.s12),
++                        SizedBox(width: preview ? spacing.s8 : spacing.s12),
+                         Expanded(
+                           child: Padding(
+                             padding: EdgeInsets.symmetric(
+-                              vertical: spacing.s12,
++                              vertical: preview ? spacing.s6 : spacing.s12,
+                             ),
+                             child: Column(
+                               crossAxisAlignment: CrossAxisAlignment.start,
+@@ -1102,36 +1229,66 @@ class _EventsSection extends ConsumerWidget {
+ // Latest Notes (2 side-by-side)
+ // ---------------------------------------------------------------------------
+ class _LatestNotesSection extends ConsumerWidget {
+-  final bool preview;
+-  const _LatestNotesSection({this.preview = false});
++  final VoidCallback? onCreate;
++  final bool scrollContents;
++  const _LatestNotesSection({
++    this.onCreate,
++    this.scrollContents = false,
++    this.onCreateVault,
++  });
++  bool get preview => onCreate != null;
++  final VoidCallback? onCreateVault;
+ 
+   @override
+   Widget build(BuildContext context, WidgetRef ref) {
+     final notesAsync = ref.watch(overviewLatestNotesProvider);
+     final spacing = ref.watch(adaptiveSpacingProvider);
+ 
+-    return Column(
+-      crossAxisAlignment: CrossAxisAlignment.start,
++    final canShowNotes = !preview || ref.watch(noteFoldersProvider).hasValue;
++    return _OverviewSectionBody(
++      name: 'notes',
++      onCreate: onCreate,
++      scrollContents: scrollContents,
++      emptyPrompt: notesAsync.value?.isEmpty == true && canShowNotes
++          ? '新建笔记'
++          : null,
++      narrowGap: spacing.s8,
++      header: _SectionHeader(
++        onCreate: onCreate,
++        title: '最近的笔记',
++        extra: onCreateVault == null
++            ? null
++            : PopupMenuButton<VoidCallback>(
++                tooltip: '更多笔记操作',
++                constraints: const BoxConstraints(minWidth: 160),
++                padding: EdgeInsets.zero,
++                iconSize: 18,
++                onSelected: (action) => action(),
++                itemBuilder: (_) => [
++                  PopupMenuItem(
++                    value: onCreateVault,
++                    child: const Text('新建私密笔记'),
++                  ),
++                ],
++              ),
++        icon: Icons.note,
++        compact: preview,
++        onSeeAll: () {
++          ref.read(currentTabProvider.notifier).setTab(2);
++          if (preview) {
++            ref.read(selectedNoteFolderProvider.notifier).update(null);
++            ref.read(selectedNoteTagProvider.notifier).update(null);
++          }
++        },
++      ),
+       children: [
+-        _SectionHeader(
+-          title: '最近的笔记',
+-          icon: Icons.note,
+-          compact: preview,
+-          onSeeAll: () {
+-            ref.read(currentTabProvider.notifier).setTab(2);
+-            if (preview) {
+-              ref.read(selectedNoteFolderProvider.notifier).update(null);
+-              ref.read(selectedNoteTagProvider.notifier).update(null);
+-            }
+-          },
+-        ),
+-        SizedBox(height: spacing.s8),
+-        if (preview && !ref.watch(noteFoldersProvider).hasValue)
+-          const SizedBox.shrink()
++        if (!canShowNotes)
++          const Center(child: CircularProgressIndicator())
+         else
+           notesAsync.when(
+             data: (notes) {
+               if (notes.isEmpty) {
++                if (preview) return const SizedBox.shrink();
+                 return _EmptyCard(icon: Icons.note_add, message: '暂无笔记');
+               }
+               return Row(
+@@ -1308,32 +1465,13 @@ class _RecentSettingsSection extends ConsumerWidget {
+ // Folder Shortcuts
+ // ---------------------------------------------------------------------------
+ class _FolderShortcutsSection extends ConsumerWidget {
+-  final bool preview;
+-  const _FolderShortcutsSection({this.preview = false});
++  final VoidCallback? onCreate;
++  final bool scrollContents;
++  const _FolderShortcutsSection({this.onCreate, this.scrollContents = false});
++  bool get preview => onCreate != null;
+ 
+   Future<void> _showFolders(BuildContext context) async {
+-    final isNotes = await showModalBottomSheet<bool>(
+-      context: context,
+-      useSafeArea: true,
+-      builder: (context) => SafeArea(
+-        top: false,
+-        child: Column(
+-          mainAxisSize: MainAxisSize.min,
+-          children: [
+-            ListTile(
+-              leading: const Icon(Icons.folder_outlined),
+-              title: const Text('待办分类'),
+-              onTap: () => Navigator.pop(context, false),
+-            ),
+-            ListTile(
+-              leading: const Icon(Icons.description_outlined),
+-              title: const Text('笔记分类'),
+-              onTap: () => Navigator.pop(context, true),
+-            ),
+-          ],
+-        ),
+-      ),
+-    );
++    final isNotes = await _pickOverviewFolderType(context, create: false);
+     if (isNotes == null || !context.mounted) return;
+     AnimatedNavigation.push(
+       context,
+@@ -1348,18 +1486,22 @@ class _FolderShortcutsSection extends ConsumerWidget {
+     final shortcuts = ref.watch(overviewFolderShortcutsProvider);
+     final spacing = ref.watch(adaptiveSpacingProvider);
+ 
+-    return Column(
+-      crossAxisAlignment: CrossAxisAlignment.start,
++    return _OverviewSectionBody(
++      name: 'folders',
++      onCreate: onCreate,
++      scrollContents: scrollContents,
++      emptyPrompt: shortcuts.isEmpty ? '新建分类' : null,
++      narrowGap: spacing.s8,
++      header: _SectionHeader(
++        onCreate: onCreate,
++        title: '快捷分类',
++        icon: Icons.folder_outlined,
++        compact: preview,
++        onSeeAll: () => _showFolders(context),
++        trailing: preview ? null : const SizedBox.shrink(),
++      ),
+       children: [
+-        _SectionHeader(
+-          title: '快捷分类',
+-          icon: Icons.folder_outlined,
+-          compact: preview,
+-          onSeeAll: () => _showFolders(context),
+-          trailing: preview ? null : const SizedBox.shrink(),
+-        ),
+-        SizedBox(height: spacing.s8),
+-        if (shortcuts.isEmpty)
++        if (shortcuts.isEmpty && !preview)
+           _EmptyCard(icon: Icons.folder_off_outlined, message: '暂无分类')
+         else if (preview)
+           Wrap(
+@@ -1402,8 +1544,7 @@ class _FolderShortcutChip extends ConsumerWidget {
+     final iconData = folder.type == _FolderType.task
+         ? getIconDataFromName(folder.iconName)
+         : Icons.description_outlined;
+-    final iconColor =
+-        folder.folderColor != null
++    final iconColor = folder.folderColor != null
+         ? Color(folder.folderColor!)
+         : colorScheme.primary;
+ 
+@@ -1485,12 +1626,113 @@ class _FolderShortcutChip extends ConsumerWidget {
+ // ---------------------------------------------------------------------------
+ // Shared helpers
+ // ---------------------------------------------------------------------------
++// The non-scrollable header and the contents use separate hit regions.
++// Child taps (edit, checkbox, menu) and vertical drags win the gesture arena.
++class _OverviewSectionBody extends StatelessWidget {
++  const _OverviewSectionBody({
++    required this.header,
++    required this.children,
++    required this.name,
++    required this.narrowGap,
++    required this.onCreate,
++    required this.scrollContents,
++    this.emptyPrompt,
++  });
++
++  final Widget header;
++  final List<Widget> children;
++  final String name;
++  final double narrowGap;
++  final VoidCallback? onCreate;
++  final bool scrollContents;
++  final String? emptyPrompt;
++
++  @override
++  Widget build(BuildContext context) {
++    if (onCreate == null) {
++      return Column(
++        crossAxisAlignment: CrossAxisAlignment.start,
++        children: [
++          header,
++          SizedBox(height: narrowGap),
++          ...children,
++        ],
++      );
++    }
++    final prompt = emptyPrompt;
++    final empty = prompt == null
++        ? null
++        : Center(
++            child: TextButton.icon(
++              onPressed: onCreate,
++              icon: const Icon(Icons.add, size: 20),
++              label: Text(prompt, textAlign: TextAlign.center),
++            ),
++          );
++    final body = scrollContents
++        ? Expanded(
++            child:
++                empty ??
++                ListView.builder(
++                  key: PageStorageKey('overview-$name-content'),
++                  primary: false,
++                  physics: const AlwaysScrollableScrollPhysics(),
++                  padding: EdgeInsets.zero,
++                  itemCount: children.length,
++                  itemBuilder: (_, index) => children[index],
++                ),
++          )
++        : empty ??
++              Column(
++                crossAxisAlignment: CrossAxisAlignment.stretch,
++                children: children,
++              );
++    return Column(
++      crossAxisAlignment: CrossAxisAlignment.stretch,
++      mainAxisSize: scrollContents ? MainAxisSize.max : MainAxisSize.min,
++      children: [header, const SizedBox(height: 2), body],
++    );
++  }
++}
++
++Future<bool?> _pickOverviewFolderType(
++  BuildContext context, {
++  required bool create,
++}) {
++  return showModalBottomSheet<bool>(
++    context: context,
++    useSafeArea: true,
++    builder: (context) => SafeArea(
++      top: false,
++      child: SingleChildScrollView(
++        child: Column(
++          mainAxisSize: MainAxisSize.min,
++          children: [
++            ListTile(
++              leading: const Icon(Icons.folder_outlined),
++              title: Text(create ? '新建待办分类' : '待办分类'),
++              onTap: () => Navigator.pop(context, false),
++            ),
++            ListTile(
++              leading: const Icon(Icons.description_outlined),
++              title: Text(create ? '新建笔记分类' : '笔记分类'),
++              onTap: () => Navigator.pop(context, true),
++            ),
++          ],
++        ),
++      ),
++    ),
++  );
++}
++
+ class _SectionHeader extends ConsumerWidget {
+   final String title;
+   final IconData icon;
+   final VoidCallback onSeeAll;
+   final Widget? trailing;
+   final bool compact;
++  final VoidCallback? onCreate;
++  final Widget? extra;
+ 
+   const _SectionHeader({
+     required this.title,
+@@ -1498,6 +1740,8 @@ class _SectionHeader extends ConsumerWidget {
+     required this.onSeeAll,
+     this.trailing,
+     this.compact = false,
++    this.onCreate,
++    this.extra,
+   });
+ 
+   @override
+@@ -1513,6 +1757,43 @@ class _SectionHeader extends ConsumerWidget {
+         letterSpacing: 0.1,
+       ),
+     );
++    if (onCreate != null) {
++      return Row(
++        children: [
++          Expanded(
++            child: InkWell(
++              onTap: onCreate,
++              child: ConstrainedBox(
++                constraints: const BoxConstraints(minHeight: 44),
++                child: Row(
++                  children: [
++                    Icon(icon, size: 18, color: colorScheme.primary),
++                    const SizedBox(width: 4),
++                    Flexible(child: heading),
++                    const SizedBox(width: 3),
++                    Icon(Icons.add, size: 16, color: colorScheme.primary),
++                  ],
++                ),
++              ),
++            ),
++          ),
++          ?extra,
++          TextButton(
++            onPressed: onSeeAll,
++            style: TextButton.styleFrom(
++              padding: const EdgeInsets.symmetric(horizontal: 4),
++              minimumSize: const Size(44, 36),
++            ),
++            child: Text(
++              '查看全部',
++              style: theme.textTheme.labelMedium?.copyWith(
++                color: colorScheme.primary,
++              ),
++            ),
++          ),
++        ],
++      );
++    }
+     return Row(
+       children: [
+         Icon(icon, size: 20, color: colorScheme.primary),
+@@ -1580,7 +1861,14 @@ class _EmptyCard extends StatelessWidget {
+ // ---------------------------------------------------------------------------
+ class _BentoCard extends ConsumerStatefulWidget {
+   final Widget child;
+-  const _BentoCard({required this.child});
++  final EdgeInsetsGeometry padding;
++  final VoidCallback? onCreate;
++  const _BentoCard({
++    super.key,
++    required this.child,
++    this.padding = const EdgeInsets.all(16),
++    this.onCreate,
++  });
+ 
+   @override
+   ConsumerState<_BentoCard> createState() => _BentoCardState();
+@@ -1606,10 +1894,14 @@ class _BentoCardState extends ConsumerState<_BentoCard> {
+     final isMonochrome = preferences.accentColorSeed == 0xFF9E9E9E;
+     final shouldRemoveBorder = isAmoledBlack && isMonochrome;
+ 
++    final canCreate = widget.onCreate != null;
+     return GestureDetector(
+-      onTapDown: (_) => setState(() => _pressed = true),
+-      onTapUp: (_) => setState(() => _pressed = false),
+-      onTapCancel: () => setState(() => _pressed = false),
++      behavior: canCreate ? HitTestBehavior.opaque : null,
++      excludeFromSemantics: canCreate,
++      onTap: widget.onCreate,
++      onTapDown: canCreate ? null : (_) => setState(() => _pressed = true),
++      onTapUp: canCreate ? null : (_) => setState(() => _pressed = false),
++      onTapCancel: canCreate ? null : () => setState(() => _pressed = false),
+       child: AnimatedScale(
+         scale: _pressed ? 0.97 : 1.0,
+         duration: const Duration(milliseconds: 120),
+@@ -1629,10 +1921,7 @@ class _BentoCardState extends ConsumerState<_BentoCard> {
+                     width: 0.5,
+                   ),
+           ),
+-          child: Padding(
+-            padding: const EdgeInsets.all(16),
+-            child: widget.child,
+-          ),
++          child: Padding(padding: widget.padding, child: widget.child),
+         ),
+       ),
+     );
+diff --git a/lib/widgets/hybrid_todo_item.dart b/lib/widgets/hybrid_todo_item.dart
+index 47f9e4c9e6ef78b985eac31001c6940684312fcd..1fde78e4934e61a71112c7feb83609cd7744efd6 100644
+--- a/lib/widgets/hybrid_todo_item.dart
++++ b/lib/widgets/hybrid_todo_item.dart
+@@ -74,6 +74,20 @@ class HybridTodoItem extends ConsumerWidget {
+         : (folderTintColor ??
+               Theme.of(context).colorScheme.surfaceContainerLow);
+ 
++    Widget checkbox = selectable
++        ? Checkbox(value: selected, onChanged: (v) => onSelectToggle())
++        : BurstCheckbox(value: todo.isCompleted, onChanged: (_) => onToggle());
++    if (overviewPreview) {
++      // Padded (48 dp) minus one density step (4 dp) on each axis.
++      checkbox = CheckboxTheme(
++        data: CheckboxTheme.of(context).copyWith(
++          materialTapTargetSize: MaterialTapTargetSize.padded,
++          visualDensity: VisualDensity.comfortable,
++        ),
++        child: checkbox,
++      );
++    }
++
+     return Dismissible(
+       key: ValueKey(todo.id),
+       direction: DismissDirection.horizontal,
+@@ -117,7 +131,9 @@ class HybridTodoItem extends ConsumerWidget {
+         child: Card(
+           margin: EdgeInsets.symmetric(
+             horizontal: spacing.s8,
+-            vertical: spacing.isCompact ? spacing.s4 : spacing.s6,
++            vertical: overviewPreview
++                ? 1
++                : (spacing.isCompact ? spacing.s4 : spacing.s6),
+           ),
+           elevation: 0, // Modern MD3: flat design with no shadow
+           shape: RoundedRectangleBorder(
+@@ -133,85 +149,14 @@ class HybridTodoItem extends ConsumerWidget {
+           child: SizedBox(
+             width: double.infinity,
+             child: Padding(
+-              padding: spacing.insets16,
++              padding: overviewPreview
++                  ? EdgeInsetsDirectional.fromSTEB(4, 1, spacing.s8, 1)
++                  : spacing.insets16,
+               child: Row(
+                 children: [
+-                  // Checkbox on the left (completion or selection)
+-                  if (!selectable)
+-                    BurstCheckbox(
+-                      value: todo.isCompleted,
+-                      onChanged: (value) => onToggle(),
+-                    )
+-                  else
+-                    Checkbox(
+-                      value: selected,
+-                      onChanged: (v) => onSelectToggle(),
+-                    ),
+-                  spacing.gapH8,
+-                  Expanded(
+-                    child: Column(
+-                      crossAxisAlignment: CrossAxisAlignment.start,
+-                      children: [
+-                        searchHighlight != null && searchHighlight!.isNotEmpty
+-                            ? RichText(
+-                                text: _buildHighlightedText(
+-                                  todo.text,
+-                                  searchHighlight!,
+-                                  context,
+-                                  isCompleted: todo.isCompleted,
+-                                ),
+-                              )
+-                            : Text(
+-                                todo.text,
+-                                maxLines: overviewPreview ? 1 : null,
+-                                overflow: overviewPreview
+-                                    ? TextOverflow.ellipsis
+-                                    : null,
+-                                style: TextStyle(
+-                                  decoration: todo.isCompleted
+-                                      ? TextDecoration.lineThrough
+-                                      : null,
+-                                  color: todo.isCompleted
+-                                      ? Theme.of(
+-                                          context,
+-                                        ).colorScheme.onSurfaceVariant
+-                                      : Theme.of(context).colorScheme.onSurface,
+-                                  fontWeight: FontWeight.w500,
+-                                  fontSize: 16,
+-                                ),
+-                              ),
+-                        SizedBox(height: spacing.s6),
+-                        // Show priority and due date/time in a row
+-                        Wrap(
+-                          spacing: spacing.s12,
+-                          runSpacing: spacing.s4,
+-                          children: [
+-                            // Calendar source color indicator (for imported tasks)
+-                            if (todo.sourceCalendarColor != null)
+-                              _buildCalendarSourceChip(context, spacing),
+-                            // Priority indicator (only show if not 'none')
+-                            if (todo.priority != 'none')
+-                              _buildPriorityChip(context, spacing),
+-                            // Due date and time
+-                            if (todo.dueDate != null)
+-                              _buildDueDateChip(
+-                                context,
+-                                preferences.resolveUse24Hour(
+-                                  MediaQuery.of(context).alwaysUse24HourFormat,
+-                                ),
+-                                spacing,
+-                              ),
+-                            // Duration indicator
+-                            if (todo.durationMinutes != null)
+-                              _buildDurationChip(context, spacing),
+-                            // Repeat indicator
+-                            if (todo.isRecurring)
+-                              _buildRepeatChip(context, spacing),
+-                          ],
+-                        ),
+-                      ],
+-                    ),
+-                  ),
++                  checkbox,
++                  SizedBox(width: overviewPreview ? spacing.s4 : spacing.s8),
++                  Expanded(child: _buildContent(context, preferences, spacing)),
+                 ],
+               ),
+             ),
+@@ -221,34 +166,172 @@ class HybridTodoItem extends ConsumerWidget {
+     );
+   }
+ 
++  Widget _buildContent(
++    BuildContext context,
++    PreferencesState preferences,
++    AdaptiveSpacing spacing,
++  ) {
++    final colors = Theme.of(context).colorScheme;
++    final title = searchHighlight != null && searchHighlight!.isNotEmpty
++        ? RichText(
++            text: _buildHighlightedText(
++              todo.text,
++              searchHighlight!,
++              context,
++              isCompleted: todo.isCompleted,
++            ),
++            maxLines: overviewPreview ? 1 : null,
++            overflow: overviewPreview
++                ? TextOverflow.ellipsis
++                : TextOverflow.clip,
++            textScaler: overviewPreview
++                ? MediaQuery.textScalerOf(context)
++                : TextScaler.noScaling,
++          )
++        : Text(
++            todo.text,
++            maxLines: overviewPreview ? 1 : null,
++            overflow: overviewPreview ? TextOverflow.ellipsis : null,
++            style: TextStyle(
++              decoration: todo.isCompleted ? TextDecoration.lineThrough : null,
++              color: todo.isCompleted
++                  ? colors.onSurfaceVariant
++                  : colors.onSurface,
++              fontWeight: FontWeight.w500,
++              fontSize: 16,
++            ),
++          );
++    final priority = todo.priority != 'none'
++        ? _buildPriorityChip(context, spacing)
++        : null;
++    final calendar = todo.sourceCalendarColor != null
++        ? _buildCalendarSourceChip(context, spacing)
++        : null;
++    final dueDate = todo.dueDate != null
++        ? _buildDueDateChip(
++            context,
++            preferences.resolveUse24Hour(
++              MediaQuery.of(context).alwaysUse24HourFormat,
++            ),
++            spacing,
++          )
++        : null;
++    final metadata = [
++      if (overviewPreview && dueDate != null) dueDate,
++      if (calendar != null) calendar,
++      if (!overviewPreview && priority != null) priority,
++      if (!overviewPreview && dueDate != null) dueDate,
++      if (todo.durationMinutes != null) _buildDurationChip(context, spacing),
++      if (todo.isRecurring) _buildRepeatChip(context, spacing),
++    ];
++
++    return Column(
++      crossAxisAlignment: CrossAxisAlignment.start,
++      children: [
++        if (overviewPreview && priority != null)
++          Row(
++            children: [
++              Flexible(flex: 3, child: title),
++              SizedBox(width: spacing.s4),
++              Flexible(child: priority),
++            ],
++          )
++        else
++          title,
++        if (!overviewPreview || metadata.isNotEmpty) ...[
++          SizedBox(height: overviewPreview ? spacing.s2 : spacing.s6),
++          Wrap(
++            spacing: overviewPreview ? spacing.s4 : spacing.s12,
++            runSpacing: overviewPreview ? spacing.s2 : spacing.s4,
++            children: metadata,
++          ),
++        ],
++      ],
++    );
++  }
++
++  EdgeInsets _chipPadding(AdaptiveSpacing spacing, {bool calendar = false}) =>
++      EdgeInsets.symmetric(
++        horizontal: overviewPreview
++            ? spacing.s4
++            : (calendar ? spacing.s6 : spacing.s8),
++        vertical: overviewPreview ? spacing.s2 : spacing.s4,
++      );
++
++  Widget _buildChipLabel(
++    IconData icon,
++    String label,
++    TextStyle style,
++    AdaptiveSpacing spacing, {
++    int denseMaxLines = 1,
++  }) {
++    final leading = Icon(icon, size: 14, color: style.color);
++    if (overviewPreview) {
++      // Keep both the icon and label inside the available width. A non-flex
++      // Row would let long metadata overflow its Wrap at large text sizes.
++      return Text.rich(
++        TextSpan(
++          children: [
++            WidgetSpan(
++              alignment: PlaceholderAlignment.middle,
++              child: Padding(
++                padding: EdgeInsetsDirectional.only(end: spacing.s2),
++                child: leading,
++              ),
++            ),
++            TextSpan(text: label),
++          ],
++        ),
++        style: style,
++        maxLines: denseMaxLines,
++        overflow: TextOverflow.ellipsis,
++      );
++    }
++    return Row(
++      mainAxisSize: MainAxisSize.min,
++      children: [
++        leading,
++        SizedBox(width: spacing.s4),
++        Text(label, style: style),
++      ],
++    );
++  }
++
+   Widget _buildCalendarSourceChip(
+     BuildContext context,
+     AdaptiveSpacing spacing,
+   ) {
+     final color = Color(todo.sourceCalendarColor!);
++    final indicators = [
++      Container(
++        width: 8,
++        height: 8,
++        decoration: BoxDecoration(color: color, shape: BoxShape.circle),
++      ),
++      Icon(Icons.event, size: 12, color: color),
++    ];
+ 
+     return Container(
+-      padding: EdgeInsets.symmetric(
+-        horizontal: spacing.s6,
+-        vertical: spacing.s4,
+-      ),
++      padding: _chipPadding(spacing, calendar: true),
+       decoration: BoxDecoration(
+         color: color.withValues(alpha: 0.2),
+         borderRadius: SpacingBorderRadius.md,
+         border: Border.all(color: color, width: 1),
+       ),
+-      child: Row(
+-        mainAxisSize: MainAxisSize.min,
+-        children: [
+-          Container(
+-            width: 8,
+-            height: 8,
+-            decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+-          ),
+-          SizedBox(width: spacing.s4),
+-          Icon(Icons.event, size: 12, color: color),
+-        ],
+-      ),
++      child: overviewPreview
++          ? Wrap(
++              spacing: spacing.s2,
++              crossAxisAlignment: WrapCrossAlignment.center,
++              children: indicators,
++            )
++          : Row(
++              mainAxisSize: MainAxisSize.min,
++              children: [
++                indicators[0],
++                SizedBox(width: spacing.s4),
++                indicators[1],
++              ],
++            ),
+     );
+   }
+ 
+@@ -276,29 +359,18 @@ class HybridTodoItem extends ConsumerWidget {
+         icon = Icons.remove;
+     }
+ 
++    const labels = {'high': '高', 'medium': '中', 'low': '低', 'none': '无'};
+     return Container(
+-      padding: EdgeInsets.symmetric(
+-        horizontal: spacing.s8,
+-        vertical: spacing.s4,
+-      ),
++      padding: _chipPadding(spacing),
+       decoration: BoxDecoration(
+         color: chipColor,
+         borderRadius: SpacingBorderRadius.md,
+       ),
+-      child: Row(
+-        mainAxisSize: MainAxisSize.min,
+-        children: [
+-          Icon(icon, size: 14, color: textColor),
+-          SizedBox(width: spacing.s4),
+-          Text(
+-            (const {'high':'高','medium':'中','low':'低','none':'无'}[todo.priority] ?? todo.priority),
+-            style: TextStyle(
+-              fontSize: 11,
+-              fontWeight: FontWeight.w600,
+-              color: textColor,
+-            ),
+-          ),
+-        ],
++      child: _buildChipLabel(
++        icon,
++        labels[todo.priority] ?? todo.priority,
++        TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: textColor),
++        spacing,
+       ),
+     );
+   }
+@@ -311,8 +383,11 @@ class HybridTodoItem extends ConsumerWidget {
+     final colorScheme = Theme.of(context).colorScheme;
+     final dueDate = todo.dueDate!;
+ 
+-    // Format the date
+-    final dateFormat = DateFormat('yyyy年M月d日', 'zh_CN');
++    final now = DateTime.now();
++    final dateFormat = DateFormat(
++      overviewPreview && dueDate.year == now.year ? 'M月d日' : 'yyyy年M月d日',
++      'zh_CN',
++    );
+ 
+     // Check if time is set (not midnight)
+     final hasTime = dueDate.hour != 0 || dueDate.minute != 0;
+@@ -326,42 +401,28 @@ class HybridTodoItem extends ConsumerWidget {
+     }
+ 
+     // Check if overdue
+-    final now = DateTime.now();
+     final isOverdue = dueDate.isBefore(now) && !todo.isCompleted;
+ 
+     return Container(
+-      padding: EdgeInsets.symmetric(
+-        horizontal: spacing.s8,
+-        vertical: spacing.s4,
+-      ),
++      padding: _chipPadding(spacing),
+       decoration: BoxDecoration(
+         color: isOverdue
+             ? colorScheme.errorContainer
+             : colorScheme.tertiaryContainer,
+         borderRadius: SpacingBorderRadius.md,
+       ),
+-      child: Row(
+-        mainAxisSize: MainAxisSize.min,
+-        children: [
+-          Icon(
+-            hasTime ? Icons.schedule : Icons.calendar_today,
+-            size: 14,
+-            color: isOverdue
+-                ? colorScheme.onErrorContainer
+-                : colorScheme.onTertiaryContainer,
+-          ),
+-          SizedBox(width: spacing.s4),
+-          Text(
+-            dateTimeText,
+-            style: TextStyle(
+-              fontSize: 11,
+-              fontWeight: FontWeight.w500,
+-              color: isOverdue
+-                  ? colorScheme.onErrorContainer
+-                  : colorScheme.onTertiaryContainer,
+-            ),
+-          ),
+-        ],
++      child: _buildChipLabel(
++        hasTime ? Icons.schedule : Icons.calendar_today,
++        dateTimeText,
++        TextStyle(
++          fontSize: 11,
++          fontWeight: FontWeight.w500,
++          color: isOverdue
++              ? colorScheme.onErrorContainer
++              : colorScheme.onTertiaryContainer,
++        ),
++        spacing,
++        denseMaxLines: 2,
+       ),
+     );
+   }
+@@ -383,32 +444,20 @@ class HybridTodoItem extends ConsumerWidget {
+     }
+ 
+     return Container(
+-      padding: EdgeInsets.symmetric(
+-        horizontal: spacing.s8,
+-        vertical: spacing.s4,
+-      ),
++      padding: _chipPadding(spacing),
+       decoration: BoxDecoration(
+         color: colorScheme.primaryContainer,
+         borderRadius: SpacingBorderRadius.md,
+       ),
+-      child: Row(
+-        mainAxisSize: MainAxisSize.min,
+-        children: [
+-          Icon(
+-            Icons.timer_outlined,
+-            size: 14,
+-            color: colorScheme.onPrimaryContainer,
+-          ),
+-          SizedBox(width: spacing.s4),
+-          Text(
+-            durationText,
+-            style: TextStyle(
+-              fontSize: 11,
+-              fontWeight: FontWeight.w500,
+-              color: colorScheme.onPrimaryContainer,
+-            ),
+-          ),
+-        ],
++      child: _buildChipLabel(
++        Icons.timer_outlined,
++        durationText,
++        TextStyle(
++          fontSize: 11,
++          fontWeight: FontWeight.w500,
++          color: colorScheme.onPrimaryContainer,
++        ),
++        spacing,
+       ),
+     );
+   }
+@@ -435,28 +484,20 @@ class HybridTodoItem extends ConsumerWidget {
+     }
+ 
+     return Container(
+-      padding: EdgeInsets.symmetric(
+-        horizontal: spacing.s8,
+-        vertical: spacing.s4,
+-      ),
++      padding: _chipPadding(spacing),
+       decoration: BoxDecoration(
+         color: colorScheme.tertiaryContainer,
+         borderRadius: SpacingBorderRadius.md,
+       ),
+-      child: Row(
+-        mainAxisSize: MainAxisSize.min,
+-        children: [
+-          Icon(Icons.repeat, size: 14, color: colorScheme.onTertiaryContainer),
+-          SizedBox(width: spacing.s4),
+-          Text(
+-            repeatText,
+-            style: TextStyle(
+-              fontSize: 11,
+-              fontWeight: FontWeight.w500,
+-              color: colorScheme.onTertiaryContainer,
+-            ),
+-          ),
+-        ],
++      child: _buildChipLabel(
++        Icons.repeat,
++        repeatText,
++        TextStyle(
++          fontSize: 11,
++          fontWeight: FontWeight.w500,
++          color: colorScheme.onTertiaryContainer,
++        ),
++        spacing,
+       ),
+     );
+   }
+@@ -497,6 +538,14 @@ class HybridTodoItem extends ConsumerWidget {
+         ? Theme.of(context).colorScheme.onError
+         : Colors.white;
+ 
++    final label = Text(
++      text,
++      style: TextStyle(
++        color: onColor,
++        fontWeight: FontWeight.bold,
++        fontSize: 12,
++      ),
++    );
+     return Container(
+       alignment: isStartToEnd ? Alignment.centerLeft : Alignment.centerRight,
+       padding: isStartToEnd
+@@ -506,21 +555,26 @@ class HybridTodoItem extends ConsumerWidget {
+         color: color,
+         borderRadius: SpacingBorderRadius.md,
+       ),
+-      child: Column(
+-        mainAxisAlignment: MainAxisAlignment.center,
+-        children: [
+-          ScaledIcon(icon, color: onColor, size: 28),
+-          SizedBox(height: spacing.s4),
+-          Text(
+-            text,
+-            style: TextStyle(
+-              color: onColor,
+-              fontWeight: FontWeight.bold,
+-              fontSize: 12,
++      child: overviewPreview
++          ? FittedBox(
++              fit: BoxFit.scaleDown,
++              child: Row(
++                mainAxisSize: MainAxisSize.min,
++                children: [
++                  Icon(icon, color: onColor, size: 20),
++                  SizedBox(width: spacing.s4),
++                  label,
++                ],
++              ),
++            )
++          : Column(
++              mainAxisAlignment: MainAxisAlignment.center,
++              children: [
++                ScaledIcon(icon, color: onColor, size: 28),
++                SizedBox(height: spacing.s4),
++                label,
++              ],
+             ),
+-          ),
+-        ],
+-      ),
+     );
+   }
+ 
+diff --git a/lib/widgets/note_preview_card_markdown.dart b/lib/widgets/note_preview_card_markdown.dart
+index 6c4995ff097c71e0289249abcc4d8732858b91ed..a44e46f4c7b905f61d752fa22aef48eaeb02ade5 100644
+--- a/lib/widgets/note_preview_card_markdown.dart
++++ b/lib/widgets/note_preview_card_markdown.dart
+@@ -1506,7 +1506,7 @@ class NotePreviewCard extends ConsumerWidget {
+               ],
+ 
+               // Footer with metadata
+-              SizedBox(height: spacing.s12),
++              SizedBox(height: overviewPreview ? spacing.s4 : spacing.s12),
+               Row(
+                 children: [
+                   ScaledIcon(
+@@ -1542,8 +1542,8 @@ class NotePreviewCard extends ConsumerWidget {
+ 
+     return Padding(
+       padding: EdgeInsets.symmetric(
+-        horizontal: spacing.s8,
+-        vertical: spacing.isCompact ? spacing.s4 : spacing.s6,
++        horizontal: overviewPreview ? 0 : spacing.s8,
++        vertical: overviewPreview ? spacing.s2 : (spacing.isCompact ? spacing.s4 : spacing.s6),
+       ),
+       child: mainCard,
+     );
+diff --git a/pubspec.yaml b/pubspec.yaml
+index 67a5bee618dfd96e01ab0e7abc53ee2a3acf9623..77cc710a01fdd4a4462e7cb6f0d37b9686b4110c 100644
+--- a/pubspec.yaml
++++ b/pubspec.yaml
+@@ -16,7 +16,7 @@ publish_to: "none" # Remove this line if you wish to publish to pub.dev
+ # https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/CoreFoundationKeys.html
+ # In Windows, build-name is used as the major, minor, and patch parts
+ # of the product and file versions while build-number is used as the build suffix.
+-version: 1.3.5+27 # V0.4 Chinese preview, based on upstream 1.3.5
++version: 1.3.5+28 # V0.4.1 Chinese preview, based on upstream 1.3.5
+ 
+ environment:
+   sdk: ^3.8.1
+diff --git a/test/v041_expanded_home_test.dart b/test/v041_expanded_home_test.dart
+new file mode 100644
+index 0000000000000000000000000000000000000000..ce31c7f6d5a90e62961b5766908547c483fc5a6e
+--- /dev/null
++++ b/test/v041_expanded_home_test.dart
+@@ -0,0 +1,278 @@
++import 'package:flutter/material.dart';
++import 'package:flutter_riverpod/flutter_riverpod.dart';
++import 'package:flutter_test/flutter_test.dart';
++import 'package:intl/date_symbol_data_local.dart';
++import 'package:trudido/controllers/task_controller.dart';
++import 'package:trudido/models/event.dart';
++import 'package:trudido/widgets/common/burst_checkbox.dart';
++import 'package:trudido/utils/state_notifiers.dart';
++import 'package:trudido/models/note.dart';
++import 'package:trudido/models/note_folder.dart';
++import 'package:trudido/models/todo.dart';
++import 'package:trudido/providers/filter_providers.dart';
++import 'package:trudido/repositories/note_folder_repository.dart';
++import 'package:trudido/screens/home_bottom_navigation.dart';
++import 'package:trudido/screens/home_screen_notifiers.dart';
++import 'package:trudido/screens/overview_tab.dart';
++import 'package:trudido/screens/task_editor_screen.dart';
++import 'package:trudido/services/folder_provider.dart';
++import 'package:trudido/models/folder.dart';
++import 'package:trudido/utils/animations.dart';
++
++class _EmptyTaskFolders extends FolderNotifier {
++  @override
++  AsyncValue<List<Folder>> build() => const AsyncData([]);
++}
++
++class _EmptyNoteFolders extends NoteFoldersNotifier {
++  @override
++  Future<List<NoteFolder>> build() async => [];
++}
++
++class _TestTab extends CurrentTabNotifier {
++  @override
++  int build() => 0;
++}
++
++final _testTodos = stateProvider<List<Todo>>([]);
++
++class _ToggleTask extends TaskController {
++  @override
++  Future<void> toggleComplete(String id) async {
++    final items = ref.read(_testTodos);
++    ref
++        .read(_testTodos.notifier)
++        .update(
++          items
++              .map(
++                (todo) =>
++                    todo.id == id ? todo.copyWith(isCompleted: true) : todo,
++              )
++              .toList(),
++        );
++  }
++}
++
++Finder quadrant(String name) => find.byKey(ValueKey('overview-$name'));
++
++void main() {
++  setUpAll(() => initializeDateFormatting('zh_CN'));
++
++  testWidgets(
++    'expanded home keeps four panels fixed, with contextual creation and independent scroll',
++    (tester) async {
++      tester.view.devicePixelRatio = 1;
++      tester.view.physicalSize = const Size(680, 736);
++      addTearDown(tester.view.resetDevicePixelRatio);
++      addTearDown(tester.view.resetPhysicalSize);
++      final invoked = <String>[];
++      final controller = TextEditingController();
++      addTearDown(controller.dispose);
++      final container = ProviderContainer(
++        overrides: [
++          currentTabProvider.overrideWith(_TestTab.new),
++          folderNotifierProvider.overrideWith(_EmptyTaskFolders.new),
++          liveTimeProvider.overrideWith(
++            (ref) => Stream.value(DateTime(2026, 12, 18, 13)),
++          ),
++          taskControllerProvider.overrideWith(_ToggleTask.new),
++          taskStatisticsProvider.overrideWith((ref) {
++            final tasks = ref.watch(_testTodos);
++            final done = tasks.where((t) => t.isCompleted).length;
++            return TaskStatistics(
++              total: tasks.length,
++              completed: done,
++              pending: tasks.length - done,
++              overdue: 0,
++              dueToday: 0,
++              dueSoon: 0,
++              completionRate: tasks.isEmpty ? 0 : done / tasks.length,
++              streakDays: 0,
++              lastCompleted: null,
++              byPriority: {},
++            );
++          }),
++          expandedOverviewTodosProvider.overrideWith(
++            (ref) =>
++                ref.watch(_testTodos).where((t) => !t.isCompleted).toList(),
++          ),
++          overviewTodosProvider.overrideWith((ref) => const []),
++          overviewEventsProvider.overrideWith(
++            (ref) => [
++              for (var i = 1; i <= 5; i++)
++                Event(
++                  text: '示例日程 $i',
++                  startDateTime: DateTime(2026, 12, 18 + i, 13),
++                  endDateTime: DateTime(2026, 12, 18 + i, 14),
++                ),
++            ],
++          ),
++          overviewLatestNotesProvider.overrideWith(
++            (ref) => AsyncData([
++              for (var i = 1; i <= 2; i++)
++                Note(title: '示例笔记 $i', content: '长内容\n' * 40),
++            ]),
++          ),
++          overviewFolderShortcutsProvider.overrideWith((ref) => const []),
++          noteFoldersProvider.overrideWith(_EmptyNoteFolders.new),
++        ],
++      );
++      addTearDown(container.dispose);
++      void load(int count) => container.read(_testTodos.notifier).update([
++        Todo(text: '已完成待办', isCompleted: true),
++        for (var i = 1; i <= count; i++)
++          Todo(id: '$i', text: '示例待办 $i', priority: 'high'),
++      ]);
++      load(4);
++
++      await tester.pumpWidget(
++        UncontrolledProviderScope(
++          container: container,
++          child: MaterialApp(
++            home: Builder(
++              builder: (context) {
++                final wide = MediaQuery.sizeOf(context).width >= 600;
++                return Scaffold(
++                  appBar: AppBar(),
++                  body: OverviewTab(
++                    expanded: wide,
++                    onCreateTodo: () => invoked.add('todo'),
++                    onCreateEvent: () => invoked.add('event'),
++                    onCreateNote: () => invoked.add('note'),
++                    onCreateVaultNote: () => invoked.add('vault'),
++                  ),
++                  bottomNavigationBar: Consumer(
++                    builder: (context, ref, child) {
++                      return HomeNavigationBar(
++                        compactFloating: wide,
++                        currentTab: ref.watch(currentTabProvider),
++                        scaffoldKey: GlobalKey<ScaffoldState>(),
++                        searchController: controller,
++                        onClearVaultSelection: () {},
++                      );
++                    },
++                  ),
++                );
++              },
++            ),
++          ),
++        ),
++      );
++      await tester.pumpAndSettle();
++
++      final todos = tester.getRect(quadrant('todos'));
++      final events = tester.getRect(quadrant('events'));
++      final notes = tester.getRect(quadrant('notes'));
++      final folders = tester.getRect(quadrant('folders'));
++      expect(todos.left, notes.left);
++      expect(events.left, folders.left);
++      expect(todos.right, lessThan(events.left));
++      expect(todos.top, events.top);
++      expect(todos.bottom, events.bottom);
++      expect(notes.top, folders.top);
++      expect(notes.bottom, folders.bottom);
++      expect(notes.top, greaterThan(todos.bottom));
++      for (var i = 1; i <= 4; i++) {
++        expect(find.text('示例待办 $i').hitTestable(), findsOneWidget);
++      }
++      expect(find.text('20% · 已完成 1/5 项'), findsOneWidget);
++      final checkbox = tester.getRect(find.byType(BurstCheckbox).first);
++      expect(checkbox.width, greaterThanOrEqualTo(44));
++      expect(checkbox.height, greaterThanOrEqualTo(44));
++      await tester.tapAt(checkbox.topLeft + const Offset(3, 3));
++      await tester.pumpAndSettle();
++      expect(invoked, isEmpty);
++      expect(find.text('40% · 已完成 2/5 项'), findsOneWidget);
++      expect(find.text('示例待办 1'), findsNothing);
++      await tester.tap(find.text('示例待办 2'));
++      await tester.pumpAndSettle();
++      expect(
++        tester.widget<TaskEditorScreen>(find.byType(TaskEditorScreen)).todo?.id,
++        '2',
++      );
++      expect(invoked, isEmpty);
++      Navigator.of(tester.element(find.byType(TaskEditorScreen))).pop();
++      await tester.pumpAndSettle();
++
++      await tester.tap(find.text('待办事项'));
++      await tester.tap(find.text('近期日程'));
++      await tester.tap(find.text('最近的笔记'));
++      await tester.tapAt(Offset(todos.right - 18, todos.bottom - 14));
++      expect(invoked, ['todo', 'event', 'note', 'todo']);
++      await tester.tap(find.text('新建分类'));
++      await tester.pumpAndSettle();
++      expect(find.text('新建待办分类'), findsOneWidget);
++      expect(find.text('新建笔记分类'), findsOneWidget);
++      await tester.tapAt(const Offset(10, 100));
++      await tester.pumpAndSettle();
++      await tester.tap(find.byTooltip('更多笔记操作'));
++      await tester.pumpAndSettle();
++      await tester.tap(find.text('新建私密笔记'));
++      await tester.pumpAndSettle();
++      expect(invoked.last, 'vault');
++
++      load(10);
++      await tester.pumpAndSettle();
++      final header = tester.getRect(find.text('待办事项'));
++      final taskScroll = find.descendant(
++        of: quadrant('todos'),
++        matching: find.byType(Scrollable),
++      );
++      await tester.scrollUntilVisible(
++        find.text('示例待办 10'),
++        160,
++        scrollable: taskScroll,
++      );
++      await tester.pumpAndSettle();
++      expect(find.text('示例待办 10').hitTestable(), findsOneWidget);
++      expect(tester.getRect(find.text('待办事项')), header);
++      expect(tester.getRect(quadrant('events')), events);
++      expect(tester.getRect(quadrant('folders')), folders);
++      expect(invoked, ['todo', 'event', 'note', 'todo', 'vault']);
++      expect(find.text('示例日程 1'), findsOneWidget);
++      expect(find.text('示例笔记 1', findRichText: true), findsOneWidget);
++      expect(find.text('待办进度'), findsOneWidget);
++      final glass = find.ancestor(
++        of: find.byType(NavigationBar),
++        matching: find.byType(FrostedGlass),
++      );
++      final nav = tester.getRect(glass);
++      expect(nav.width, 360);
++      expect(nav.center.dx, 340);
++      expect(folders.bottom, lessThan(nav.top));
++
++      await tester.tap(find.byTooltip('快捷设置'));
++      await tester.pumpAndSettle();
++      expect(find.text('快捷设置'), findsOneWidget);
++      await tester.tapAt(const Offset(10, 100));
++      await tester.pumpAndSettle();
++
++      await tester.tap(
++        find.descendant(of: quadrant('events'), matching: find.text('查看全部')),
++      );
++      await tester.pumpAndSettle();
++      expect(container.read(listItemTypeFilterProvider), 'events_only');
++      expect(container.read(currentTabProvider), 1);
++
++      final overviewState = tester.state(find.byType(OverviewTab));
++      tester.view.physicalSize = const Size(680, 360);
++      tester.platformDispatcher.textScaleFactorTestValue = 2;
++      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
++      await tester.pumpAndSettle();
++      expect(
++        find.byKey(const PageStorageKey('overview-expanded-fallback')),
++        findsOneWidget,
++      );
++      expect(tester.takeException(), isNull);
++      tester.platformDispatcher.clearTextScaleFactorTestValue();
++      tester.view.physicalSize = const Size(412, 840);
++      await tester.pumpAndSettle();
++      expect(quadrant('todos'), findsNothing);
++      expect(tester.getSize(glass).width, 412 - 128);
++      expect(tester.state(find.byType(OverviewTab)), same(overviewState));
++      expect(container.read(currentTabProvider), 1);
++      expect(container.read(listItemTypeFilterProvider), 'events_only');
++      expect(tester.takeException(), isNull);
++    },
++  );
++}
+diff --git a/test/v04_expanded_home_test.dart b/test/v04_expanded_home_test.dart
+deleted file mode 100644
+index fae3d54e7ac5d96a5fa4d78ba07d4b5596254b4c..0000000000000000000000000000000000000000
+--- a/test/v04_expanded_home_test.dart
++++ /dev/null
+@@ -1,166 +0,0 @@
+-import 'package:flutter/material.dart';
+-import 'package:flutter_riverpod/flutter_riverpod.dart';
+-import 'package:flutter_test/flutter_test.dart';
+-import 'package:intl/date_symbol_data_local.dart';
+-import 'package:trudido/controllers/task_controller.dart';
+-import 'package:trudido/models/event.dart';
+-import 'package:trudido/models/note.dart';
+-import 'package:trudido/models/note_folder.dart';
+-import 'package:trudido/models/todo.dart';
+-import 'package:trudido/providers/filter_providers.dart';
+-import 'package:trudido/repositories/note_folder_repository.dart';
+-import 'package:trudido/screens/home_bottom_navigation.dart';
+-import 'package:trudido/screens/home_screen_notifiers.dart';
+-import 'package:trudido/screens/overview_tab.dart';
+-import 'package:trudido/utils/animations.dart';
+-
+-class _EmptyNoteFolders extends NoteFoldersNotifier {
+-  @override
+-  Future<List<NoteFolder>> build() async => [];
+-}
+-
+-class _TestTab extends CurrentTabNotifier {
+-  @override
+-  int build() => 0;
+-}
+-
+-Finder quadrant(String name) => find.byKey(ValueKey('overview-$name'));
+-
+-void main() {
+-  setUpAll(() => initializeDateFormatting('zh_CN'));
+-
+-  testWidgets('expanded home has aligned quadrants and capped previews', (
+-    tester,
+-  ) async {
+-    tester.view.devicePixelRatio = 1;
+-    tester.view.physicalSize = const Size(768, 824);
+-    addTearDown(tester.view.resetDevicePixelRatio);
+-    addTearDown(tester.view.resetPhysicalSize);
+-    final controller = TextEditingController();
+-    addTearDown(controller.dispose);
+-    final container = ProviderContainer(
+-      overrides: [
+-        currentTabProvider.overrideWith(_TestTab.new),
+-        liveTimeProvider.overrideWith(
+-          (ref) => Stream.value(DateTime(2026, 12, 18, 13)),
+-        ),
+-        taskStatisticsProvider.overrideWith(
+-          (ref) => const TaskStatistics(
+-            total: 5,
+-            completed: 0,
+-            pending: 5,
+-            overdue: 0,
+-            dueToday: 0,
+-            dueSoon: 0,
+-            completionRate: 0,
+-            streakDays: 0,
+-            lastCompleted: null,
+-            byPriority: {},
+-          ),
+-        ),
+-        overviewTodosProvider.overrideWith(
+-          (ref) => [for (var i = 1; i <= 5; i++) Todo(text: '示例待办 $i')],
+-        ),
+-        overviewEventsProvider.overrideWith(
+-          (ref) => [
+-            for (var i = 1; i <= 5; i++)
+-              Event(
+-                text: '示例日程 $i',
+-                startDateTime: DateTime(2026, 12, 18 + i, 13),
+-                endDateTime: DateTime(2026, 12, 18 + i, 14),
+-              ),
+-          ],
+-        ),
+-        overviewLatestNotesProvider.overrideWith(
+-          (ref) => AsyncData([
+-            for (var i = 1; i <= 2; i++)
+-              Note(title: '示例笔记 $i', content: '长内容\n' * 40),
+-          ]),
+-        ),
+-        overviewFolderShortcutsProvider.overrideWith((ref) => const []),
+-        noteFoldersProvider.overrideWith(_EmptyNoteFolders.new),
+-      ],
+-    );
+-    addTearDown(container.dispose);
+-
+-    await tester.pumpWidget(
+-      UncontrolledProviderScope(
+-        container: container,
+-        child: MaterialApp(
+-          home: Builder(
+-            builder: (context) {
+-              final wide = MediaQuery.sizeOf(context).width >= 600;
+-              return Scaffold(
+-                appBar: AppBar(),
+-                body: OverviewTab(expanded: wide),
+-                bottomNavigationBar: Consumer(
+-                  builder: (context, ref, child) {
+-                    return HomeNavigationBar(
+-                      compactFloating: wide,
+-                      currentTab: ref.watch(currentTabProvider),
+-                      scaffoldKey: GlobalKey<ScaffoldState>(),
+-                      searchController: controller,
+-                      onClearVaultSelection: () {},
+-                    );
+-                  },
+-                ),
+-              );
+-            },
+-          ),
+-        ),
+-      ),
+-    );
+-    await tester.pumpAndSettle();
+-
+-    final todos = tester.getRect(quadrant('todos'));
+-    final events = tester.getRect(quadrant('events'));
+-    final notes = tester.getRect(quadrant('notes'));
+-    final folders = tester.getRect(quadrant('folders'));
+-    expect(todos.left, notes.left);
+-    expect(events.left, folders.left);
+-    expect(todos.right, lessThan(events.left));
+-    expect(todos.top, events.top);
+-    expect(todos.bottom, events.bottom);
+-    expect(notes.top, folders.top);
+-    expect(notes.bottom, folders.bottom);
+-    expect(notes.top, greaterThan(todos.bottom));
+-    expect(find.text('示例待办 2'), findsOneWidget);
+-    expect(find.text('示例待办 3'), findsNothing);
+-    expect(find.text('示例日程 2'), findsOneWidget);
+-    expect(find.text('示例日程 3'), findsNothing);
+-    expect(find.text('示例笔记 1', findRichText: true), findsOneWidget);
+-    expect(find.text('待办进度'), findsOneWidget);
+-    expect(find.text('快捷设置'), findsNothing);
+-    final glass = find.ancestor(
+-      of: find.byType(NavigationBar),
+-      matching: find.byType(FrostedGlass),
+-    );
+-    final nav = tester.getRect(glass);
+-    expect(nav.width, 360);
+-    expect(nav.center.dx, 384);
+-    expect(folders.bottom, lessThan(nav.top));
+-
+-    await tester.tap(find.byTooltip('快捷设置'));
+-    await tester.pumpAndSettle();
+-    expect(find.text('快捷设置'), findsOneWidget);
+-    await tester.tapAt(const Offset(10, 100));
+-    await tester.pumpAndSettle();
+-
+-    await tester.tap(
+-      find.descendant(of: quadrant('events'), matching: find.text('查看全部')),
+-    );
+-    await tester.pumpAndSettle();
+-    expect(container.read(listItemTypeFilterProvider), 'events_only');
+-    expect(container.read(currentTabProvider), 1);
+-
+-    final overviewState = tester.state(find.byType(OverviewTab));
+-    tester.view.physicalSize = const Size(412, 840);
+-    await tester.pumpAndSettle();
+-    expect(quadrant('todos'), findsNothing);
+-    expect(tester.getSize(glass).width, 412 - 128);
+-    expect(tester.state(find.byType(OverviewTab)), same(overviewState));
+-    expect(container.read(currentTabProvider), 1);
+-    expect(container.read(listItemTypeFilterProvider), 'events_only');
+-    expect(tester.takeException(), isNull);
+-  });
+-}
