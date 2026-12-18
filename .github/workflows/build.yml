@@ -1,90 +1,57 @@
-name: Build Signed Release Artifacts
-
-on:
+name: Trudido ZH Test
+'on':
   push:
     branches: [main]
+    paths: ['.github/workflows/build.yml']
   workflow_dispatch:
-
+permissions:
+  contents: read
 jobs:
-  build:
+  apk:
     runs-on: ubuntu-latest
-
+    timeout-minutes: 45
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Install Flutter
-        uses: subosito/flutter-action@v2
+      - uses: actions/checkout@v4
         with:
-          flutter-version: "3.35.7"
-
-      - name: Restore keystore
-        run: |
-          mkdir -p $HOME/Documents/keystores
-          echo "$KEYSTORE_BASE64" | base64 --decode > $HOME/Documents/keystores/trudido-release-key.jks
-          echo "TRUDIDO_KEYSTORE=$HOME/Documents/keystores/trudido-release-key.jks" >> $GITHUB_ENV
-        env:
-          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-
-      - name: Get dependencies
-        run: flutter pub get
-
-      - name: Extract version
-        id: version
-        run: |
-          VERSION=$(grep 'version:' pubspec.yaml | awk '{print $2}' | cut -d+ -f1)
-          echo "VERSION=$VERSION" >> $GITHUB_ENV
-
-      # PlayStore build - AAB without donations
-      - name: Build PlayStore AAB
-        env:
-          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-        run: flutter build appbundle --release --flavor playstore --obfuscate --split-debug-info=build/app/outputs/symbols-playstore
-
-      - name: Rename PlayStore AAB with version
-        run: |
-          mv build/app/outputs/bundle/playstoreRelease/app-playstore-release.aab build/app/outputs/bundle/playstoreRelease/trudido-playstore-$VERSION.aab
-        env:
-          VERSION: ${{ env.VERSION }}
-
-      # FDroid build - APK with donations enabled
-      - name: Build FDroid universal APK
-        env:
-          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-        run: flutter build apk --release --flavor fdroid --dart-define=IS_FDROID=true --obfuscate --split-debug-info=build/app/outputs/symbols-fdroid
-
-      - name: Rename FDroid APK with version
-        run: |
-          mv build/app/outputs/flutter-apk/app-fdroid-release.apk build/app/outputs/flutter-apk/trudido-fdroid-$VERSION.apk
-        env:
-          VERSION: ${{ env.VERSION }}
-
-      # FDroid ARM64 build for F-Droid submission
-      - name: Build FDroid ARM64 APK
-        env:
-          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-        run: flutter build apk --release --flavor fdroid --dart-define=IS_FDROID=true --target-platform=android-arm64 --obfuscate --split-debug-info=build/app/outputs/symbols-fdroid-arm64
-
-      - name: Rename FDroid ARM64 APK with version
-        run: |
-          mv build/app/outputs/flutter-apk/app-fdroid-release.apk build/app/outputs/flutter-apk/trudido-fdroid-arm64-$VERSION.apk
-        env:
-          VERSION: ${{ env.VERSION }}
-
-      - name: Upload PlayStore AAB
-        uses: actions/upload-artifact@v4
+          persist-credentials: false
+      - uses: actions/setup-java@v4
         with:
-          name: playstore-aab-${{ env.VERSION }}
-          path: build/app/outputs/bundle/playstoreRelease/trudido-playstore-*.aab
-
-      - name: Upload FDroid APKs
-        uses: actions/upload-artifact@v4
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
         with:
-          name: fdroid-apks-${{ env.VERSION }}
-          path: build/app/outputs/flutter-apk/trudido-fdroid*.apk
+          flutter-version: '3.35.7'
+      - name: Apply Chinese preview
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          def patch(file, old, new):
+              p = Path(file)
+              s = p.read_text()
+              assert old in s, file + ' has changed: ' + old
+              p.write_text(s.replace(old, new))
+          patch('android/app/build.gradle.kts', 'applicationId = "com.trudido.app"', 'applicationId = "com.trudido.app.zhpreview"')
+          patch('android/app/src/main/AndroidManifest.xml', 'android:label="trudido"', 'android:label="Trudido 中文预览"')
+          for file, pairs in {
+            'screens/home_navigation_drawer': {'All Tasks':'全部待办','Create Folder':'新建分类','Manage Folders':'管理分类','Settings':'设置','Tasks Bin':'待办回收站'},
+            'widgets/filter_chips': {'Due Today':'今日截止','Hide completed':'隐藏已完成','Show completed':'显示已完成'},
+            'widgets/task_editor_dialog': {'Add Task':'添加待办','Save Changes':'保存修改'},
+            'widgets/filters_sheet': {'Priority':'优先级','Due Date':'截止日期','Filters':'筛选','All Priorities':'全部优先级','High Priority':'高优先级','Medium Priority':'中优先级','Low Priority':'低优先级','Show Completed':'显示已完成','Sort by':'排序方式','Default':'默认','Date Created':'创建日期','Alphabetical':'按字母顺序','Close':'关闭'},
+            'widgets/todo_list_tab': {'No $itemLabel found':'没有找到匹配的内容','No $itemLabel yet':'暂无事项','Try adjusting your search or filters':'试试更换关键词或筛选条件','Tap the + button to add a todo or event':'点「+」添加待办或日程'},
+            'screens/settings_screen': {'Settings':'设置'},
+            'screens/folder_management_screen': {'Manage Folders':'管理分类','Create Folder':'新建分类'},
+            'widgets/create_folder_dialog': {'Create Folder':'新建分类'}
+          }.items():
+              for en, zh in pairs.items():
+                  patch('lib/'+file+'.dart', repr(en), repr(zh))
+          patch('lib/main.dart', "supportedLocales: const [Locale('en')]", "locale: const Locale('zh', 'CN'), supportedLocales: const [Locale('zh', 'CN'), Locale('en')]")
+          patch('lib/widgets/todo_list_tab.dart', "Tap the + button to add your first ${isEventsOnly ? 'event' : 'todo'}", "点「+」添加第一条${isEventsOnly ? '日程' : '待办'}")
+          PY
+      - run: flutter pub get
+      - run: flutter build apk --debug --flavor fdroid --target-platform android-arm64 --dart-define=IS_FDROID=true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Trudido-ZH-Test
+          path: build/app/outputs/flutter-apk/app-fdroid-debug.apk
+          if-no-files-found: error
+          retention-days: 7
