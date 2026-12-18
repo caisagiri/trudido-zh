@@ -11,10 +11,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           persist-credentials: false
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
@@ -30,8 +30,8 @@ jobs:
               s = p.read_text()
               assert old in s, file + ' has changed: ' + old
               p.write_text(s.replace(old, new))
-          patch('android/app/build.gradle.kts', 'applicationId = "com.trudido.app"', 'applicationId = "com.trudido.app.zhpreview"')
-          patch('android/app/src/main/AndroidManifest.xml', 'android:label="trudido"', 'android:label="Trudido 中文预览"')
+          patch('android/app/build.gradle.kts', 'applicationId = "com.trudido.app"', 'applicationId = "com.trudido.app.zhfold2"')
+          patch('android/app/src/main/AndroidManifest.xml', 'android:label="trudido"', 'android:label="Trudido 中文 0.2"')
           for file, pairs in {
             'screens/home_navigation_drawer': {'All Tasks':'全部待办','Create Folder':'新建分类','Manage Folders':'管理分类','Settings':'设置','Tasks Bin':'待办回收站'},
             'widgets/filter_chips': {'Due Today':'今日截止','Hide completed':'隐藏已完成','Show completed':'显示已完成'},
@@ -46,12 +46,307 @@ jobs:
                   patch('lib/'+file+'.dart', repr(en), repr(zh))
           patch('lib/main.dart', "supportedLocales: const [Locale('en')]", "locale: const Locale('zh', 'CN'), supportedLocales: const [Locale('zh', 'CN'), Locale('en')]")
           patch('lib/widgets/todo_list_tab.dart', "Tap the + button to add your first ${isEventsOnly ? 'event' : 'todo'}", "点「+」添加第一条${isEventsOnly ? '日程' : '待办'}")
+          import re
+          root=Path('lib')
+          h=root/'screens/home_screen.dart'
+          s=h.read_text()
+          a=s.index('    if (useNavigationRail && !hideBottomNav) {')
+          b=s.index('\n    return Stack(\n      children: [\n        Scaffold(\n          key: _scaffoldKey,', a)
+          s=s[:a]+'    // Share the drawer-enabled scaffold across fold states.\n'+s[b:]
+          s=re.sub(r'^    final (screenWidth|useNavigationRail) = .*?;\n|^        useNavigationRail,\n|^    bool useNavigationRail,\n','',s,flags=re.M)
+          assert 'useNavigationRail' not in s and 'screenWidth' not in s and 'drawer: HomeNavigationDrawer(' in s
+          h.write_text(s)
+          m=root/'main.dart'
+          s=m.read_text().replace('WidgetsFlutterBinding.ensureInitialized();','WidgetsFlutterBinding.ensureInitialized();\n  await zhDates.initializeDateFormatting();',1)
+          i=s.index('import ')
+          m.write_text(s[:i]+"import 'package:intl/date_symbol_data_local.dart' as zhDates;\n"+s[i:])
+          d='lib/screens/home_navigation_drawer.dart'
+          patch(d,'TableCalendar<Object>(',"TableCalendar<Object>(locale: 'zh_CN',")
+          patch(d,'headerStyle: HeaderStyle(','''headerStyle: HeaderStyle(titleTextFormatter: (day, locale) => DateFormat('yyyy年M月', 'zh_CN').format(day),''')
+          g=root/'services/greeting_service.dart'
+          s=g.read_text();a=s.index('// English');b=s.index('// Español',a)
+          vals='早上好|下午好|晚上好|夜深了|今天想先做哪件事？|看看还有哪些事要做吧。|今天辛苦了，回顾一下今天的进展吧。|记下明天的计划，早点休息吧。|记下清晨的灵感吧。|有新的想法吗？|记录今天的点滴。|有什么想记下的吗？'.split('|')
+          assert len(re.findall(r"': '.*',",s[a:b]))==len(vals)
+          g.write_text(s[:a]+re.sub(r"': '.*',",lambda _:"': '"+vals.pop(0)+"',",s[a:b])+s[b:])
+          for f in ['screens/overview_tab','screens/home_navigation_drawer','utils/date_formatters']:
+           p=root/(f+'.dart');s=p.read_text()
+           for old,new in [('EEEE, MMM d','M月d日 EEEE'),('EEE, MMM d','M月d日 EEE'),('EEEE','EEEE'),('dd.MM.yyyy','yyyy年M月d日'),('MMM d','M月d日'),('MMM d, yyyy','yyyy年M月d日'),('d, yyyy','d日')]:
+            s=s.replace("DateFormat('"+old+"')","DateFormat('"+new+"', 'zh_CN')")
+           if 'date_formatters' in f:
+            s=s.replace("'M月d日', 'zh_CN').format(start)}–", "'yyyy年M月d日', 'zh_CN').format(start)}–")
+           if 'overview_tab' in f or 'navigation_drawer' in f:
+            s=re.sub(r'Text\(\s*folder.name,',"Text(const {'Personal':'个人','Work':'工作','Shopping':'购物'}[folder.name] ?? folder.name,",s)
+           p.write_text(s)
+          words='''Search Trudido=搜索 Trudido
+          Folder Shortcuts=快捷分类
+          Pending Todos=待办事项
+          See all=查看全部
+          All caught up!=待办都完成了！
+          Upcoming Events=近期日程
+          No upcoming events=近期没有日程
+          No folders yet=暂无分类
+          Clock=时钟
+          Greeting=问候语
+          Task Progress=待办进度
+          Customize Sections=自定义首页
+          Latest Notes=最近的笔记
+          Quick Settings=快捷设置
+          Recently visited settings will appear here.=最近访问的设置会显示在这里。
+          Tasks=待办
+          Notes=笔记
+          Overview=概览
+          All=全部
+          Todos=待办
+          Events=日程
+          Clear=清除筛选
+          All tags=全部标签
+          Calendar=日历
+          Bin=回收站
+          Notes Bin=笔记回收站
+          Vault Bin=私密回收站
+          All Notes=全部笔记
+          Unfiled Notes=未分类笔记
+          Choose Module=选择模块
+          Daily Agenda=每日安排
+          Nothing scheduled=暂无安排
+          Overdue=已逾期
+          Current folder=当前分类
+          Last Modified=最近修改
+          Created=创建时间
+          Sort=排序
+          No notes yet=暂无笔记
+          Create rich text notes with media, voice recordings, and markdown support=支持富文本、图片、录音和 Markdown。
+          Write your first note=写下第一条笔记
+          New Note=新建笔记
+          New Vault Note=新建私密笔记
+          Lock Vault=锁定私密空间
+          New Event=新建日程
+          New To-do=新建待办
+          New Task=新建待办
+          Search=搜索
+          Appearance=外观
+          Personalization=个性化
+          Profile, colors, layout, and visual preferences=个人资料、配色、布局与显示偏好
+          Notifications & Alerts=通知与提醒
+          Notifications=通知
+          Permissions, settings, and reliability=权限、通知设置与提醒可靠性
+          Security=安全
+          App Lock=应用锁
+          Protect app with PIN or fingerprint=使用 PIN 码或指纹保护应用
+          Data Management=数据管理
+          Calendar sync, import, backup, and data=日历同步、导入、备份与数据管理
+          About=关于
+          About & Licenses=关于与许可
+          App license, package licenses and repository=应用许可、第三方许可与源码仓库
+          Support=支持
+          Support Development=支持开发
+          Buy me a coffee or donate=赞助开发者
+          Experimental Features=实验性功能
+          Try new and experimental features=试用新功能
+          Profile=个人资料
+          Your Name=你的名字
+          Your name=你的名字
+          Enter your name=输入你的名字
+          Theme Mode=主题模式
+          Auto (follows device)=跟随系统
+          Dynamic Color=动态取色
+          Font=字体
+          Font Size=字号
+          Inter (Default)=Inter（默认）
+          Behavior=操作习惯
+          Haptic Feedback=触感反馈
+          Vibrate when tapping buttons and interactive elements=点击按钮和其他控件时振动
+          Floating Navigation Bar=悬浮导航栏
+          Use a floating frosted-glass navigation bar=使用磨砂玻璃效果的悬浮导航栏
+          Default Settings=默认设置
+          Defaults=默认设置
+          Default Starting Tab=启动时打开
+          Default Task View=默认待办视图
+          Default Notes View=默认笔记视图
+          Starting tab, task view, week start, greeting=启动页、待办视图、每周起始日和问候语
+          Time Format=时间格式
+          Week Starts On=每周起始日
+          Greeting Language=问候语语言
+          English=简体中文
+          Show Overview Tab=显示概览页
+          Display the Overview tab in the navigation bar=在导航栏显示概览入口
+          Show bottom navigation=显示底部导航
+          Hide Navigation Labels=隐藏导航文字
+          Show only icons in the bottom navigation bar=底部导航只显示图标
+          Swipe Actions=滑动操作
+          Configure Swipe Actions=设置滑动操作
+          Right Swipe Action=右滑操作
+          Left Swipe Action=左滑操作
+          Compact Mode=紧凑模式
+          Compact Notes View=紧凑笔记视图
+          Contrast Level=对比度
+          System default=系统默认
+          Standard=标准
+          Other=其他
+          Common=通用
+          Auto=自动
+          Light=浅色
+          Dark=深色
+          Follow device setting=跟随系统设置
+          Always use dark theme=始终使用深色主题
+          Always use light theme=始终使用浅色主题
+          Accent Color=主题色
+          Choose Accent Color=选择主题色
+          Choose Font=选择字体
+          Special Themes=特色主题
+          Custom Theme=自定义主题
+          Custom Themes=自定义主题
+          Standard Colors=标准颜色
+          Choose from Gallery=从相册选择
+          Take a Photo=拍照
+          Remove Photo=移除照片
+          Calendar Sync=日历同步
+          Import Calendar=导入日历
+          Backup & Data=备份与数据
+          Editor=编辑器
+          Font, font size, line spacing, paragraph spacing=字体、字号、行距与段间距
+          Bin Settings=回收站设置
+          Edit To-do=编辑待办
+          Edit Task=编辑待办
+          Edit Event=编辑日程
+          To-do title=待办标题
+          Task title=待办标题
+          Event title=日程标题
+          What needs to be done?=要做什么？
+          Please enter a to-do title=请输入待办标题
+          Please enter an event name=请输入日程名称
+          Add details... (type @ to link a task or note)=添加详情，输入 @ 关联待办或笔记
+          Add details...=添加详情
+          Select due date=选择截止日期
+          Select date or date range=选择日期或日期范围
+          Select start date=选择开始日期
+          Select end date=选择结束日期
+          Select start time=选择开始时间
+          Select end time=选择结束时间
+          Set start time=设置开始时间
+          Set end time=设置结束时间
+          Select time=选择时间
+          All day=全天
+          Set duration=设置时长
+          Duration=时长
+          No duration=不设时长
+          Custom Duration=自定义时长
+          Hours=小时
+          Minutes=分钟
+          Add reminders=添加提醒
+          1 reminder set=已设置 1 个提醒
+          Does not repeat=不重复
+          Set due date to enable repeat=设置截止日期后可开启重复
+          Please select a due date before setting up repeat=请先选择截止日期，再设置重复
+          Repeats daily=每天重复
+          Repeats weekly=每周重复
+          Repeats monthly=每月重复
+          Repeats yearly=每年重复
+          Repeats every $_repeatInterval days=每 $_repeatInterval 天重复
+          Repeats every $_repeatInterval weeks=每 $_repeatInterval 周重复
+          Repeats every $_repeatInterval months=每 $_repeatInterval 个月重复
+          Repeats every $_repeatInterval years=每 $_repeatInterval 年重复
+          Custom repeat=自定义重复
+          Custom Repeat Options=自定义重复设置
+          Repeat every=重复间隔
+          Repeat on=重复日期
+          Repeat=重复
+          No end date=不设结束日期
+          Daily=每天
+          Weekly=每周
+          Monthly=每月
+          Yearly=每年
+          Today=今天
+          Tomorrow=明天
+          Yesterday=昨天
+          Today$timeStr=今天$timeStr
+          Tomorrow$timeStr=明天$timeStr
+          Yesterday$timeStr=昨天$timeStr
+          Mon=周一
+          Tue=周二
+          Wed=周三
+          Thu=周四
+          Fri=周五
+          Sat=周六
+          Sun=周日
+          Date & Time=日期与时间
+          Quick Options=快捷选项
+          Additional Options=更多选项
+          Select Priority=选择优先级
+          Priority=优先级
+          High=高
+          Medium=中
+          Low=低
+          None=无
+          NONE=无
+          Add tag and press Enter=输入标签后按回车
+          Add tag=添加标签
+          Tags=标签
+          Tag=标签
+          Make multi-day=跨天
+          Same day (tap to set end date)=当天（点击设置结束日期）
+          Timed event=定时日程
+          Add location=添加地点
+          Enter location=输入地点
+          Location=地点
+          Notes (optional)=备注（选填）
+          Options=选项
+          Folder=分类
+          ADD FOLDER=新建分类
+          Edit Folder=编辑分类
+          Folder Name=分类名称
+          Enter folder name=输入分类名称
+          Please enter a folder name=请输入分类名称
+          Folder name cannot exceed 50 characters=分类名称不能超过 50 个字符
+          Description (Optional)=描述（选填）
+          Enter folder description=输入分类描述
+          Icon=图标
+          Color=颜色
+          Personal=个人
+          Shopping=购物
+          Work=工作
+          Home=首页
+          Education=学习
+          Travel=旅行
+          Finance=财务
+          Fitness=健身
+          Health=健康
+          Hobby=爱好
+          Create=新建
+          Delete=删除
+          Edit=编辑
+          Add=添加
+          Pin=置顶
+          Save=保存
+          Done=完成
+          Undo=撤销
+          Cancel=取消
+          Close=关闭
+          List=列表
+          Loading...=加载中…
+          No settings found=没有找到相关设置
+          Try a different search term=试试其他关键词'''
+          zh=dict(row.split('=',1) for row in words.splitlines())
+          files='''screens/home_app_bar screens/home_navigation_drawer screens/home_bottom_navigation screens/overview_tab screens/settings_screen screens/personalization_screen screens/defaults_settings_screen screens/notes_screen screens/task_editor_screen screens/event_editor_screen screens/folder_management_screen widgets/task_editor_dialog widgets/create_folder_dialog widgets/edit_folder_dialog widgets/filter_chips widgets/notes_filter_chips widgets/fab_menu utils/date_formatters'''
+          hits=set()
+          for f in files.split():
+           p=root/(f+'.dart');s=p.read_text()
+           for en,cn in zh.items():
+            if en in ('Personal','Work','Shopping') and f.startswith('screens/'): continue
+            if "'"+en+"'" in s:
+             hits.add(en);s=s.replace("'"+en+"'","'"+cn+"'")
+           if f in ('screens/task_editor_screen','screens/event_editor_screen'):
+            s=s.replace("'Priority: ${_priority.toUpperCase()}'", "'优先级：${const {'high':'高','medium':'中','low':'低','none':'无'}[_priority] ?? _priority}'")
+            s=s.replace("'Due: ${DateFormatters", "'截止：${DateFormatters").replace("'End: ${DateFormatters", "'结束：${DateFormatters").replace("'Ends ${DateFormatters", "'结束于 ${DateFormatters")
+            s=s.replace('Text(folder.name.toUpperCase())',"Text(const {'Personal':'个人','Work':'工作','Shopping':'购物'}[folder.name] ?? folder.name)")
+           p.write_text(s)
+          print('Extra translations:',len(hits))
           PY
       - run: flutter pub get
       - run: flutter build apk --debug --flavor fdroid --target-platform android-arm64 --dart-define=IS_FDROID=true
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
-          name: Trudido-ZH-Test
+          name: Trudido-ZH-Fold-02
           path: build/app/outputs/flutter-apk/app-fdroid-debug.apk
           if-no-files-found: error
           retention-days: 7
