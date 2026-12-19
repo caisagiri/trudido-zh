@@ -1,8 +1,8 @@
-name: Trudido ZH 0.4.1
+name: Trudido ZH 0.5
 'on':
   push:
     branches: [main]
-    paths: ['.github/workflows/build.yml', 'v041.patch']
+    paths: ['.github/workflows/build.yml', 'v05.patch']
   workflow_dispatch:
 permissions:
   contents: read
@@ -14,48 +14,44 @@ jobs:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
-      - name: Restore pinned V0.4
+      - name: Restore pinned V0.4.1
         shell: bash
         run: |
-          old=$(mktemp "${RUNNER_TEMP:-/tmp}/trudido-v04.XXXXXX")
-          trap 'rm -f "$old"' EXIT
-          curl -fsSL --retry 3 https://raw.githubusercontent.com/caisagiri/trudido-zh/97bee18a7125cc3b906821a79a1282170fa9a76e/.github/workflows/build.yml -o "$old"
-          printf '%s  %s\n' '306d4e2e76106e8e5f2c828b06485ac8091fb651f4f17f2e8971507ec240f263' "$old" | sha256sum -c -
-          python3 - "$old" <<'RUN_V04'
+          base=https://raw.githubusercontent.com/caisagiri/trudido-zh/f8c93fdebedd7aea64a666687ec7ed8b122bbb55
+          scratch=$(mktemp -d)
+          trap 'rm -rf "$scratch"' EXIT
+          curl -fsSL --retry 3 "$base/.github/workflows/build.yml" -o "$scratch/v041.yml"
+          curl -fsSL --retry 3 "$base/v041.patch" -o "$scratch/v041.patch"
+          printf '%s  %s\n' 'b74c8233f35b376aee472fe93a33f39b3295a79c36d32ac00463cf21b4fe04b1' "$scratch/v041.yml" | sha256sum -c -
+          printf '%s  %s\n' '4b93de52cbbda09bde237274ad14f3c87f1062c759d92995115cda6e7092a2d6' "$scratch/v041.patch" | sha256sum -c -
+          python3 - "$scratch/v041.yml" <<'RUN_V041'
           from pathlib import Path
           import subprocess
           import sys
 
-          # The verified file is immutable. Boundaries are exact YAML lines.
-          lines = Path(sys.argv[1]).read_text(encoding='utf-8').split('\n')
-          def unique(line):
-              if lines.count(line) != 1:
-                  raise SystemExit(f'Unexpected V0.4 marker: {line!r}')
-              return lines.index(line)
-
-          def shell_step(name, following, terminator):
-              start, end = unique('      - name: ' + name), unique(following)
-              body = lines[start + 2:end]
-              if (end <= start + 2 or lines[start + 1] != '        run: |'
-                  or not body or body[-1] != '          ' + terminator
+          lines = Path(sys.argv[1]).read_text(encoding='utf-8').splitlines()
+          start = '      - name: Restore pinned V0.4'
+          end = '      - name: Verify and apply V0.4.1 patch'
+          if lines.count(start) != 1 or lines.count(end) != 1:
+              raise SystemExit('Unexpected V0.4.1 workflow structure')
+          i, j = lines.index(start), lines.index(end)
+          body = lines[i + 3:j]
+          if (lines[i + 1:i + 3] != ['        shell: bash', '        run: |']
+                  or not body or body[-1] != '          RUN_V04'
                   or any(line and not line.startswith('          ') for line in body)):
-                  raise SystemExit(f'Unexpected V0.4 run block: {name}')
-              return '\n'.join(line[10:] for line in body) + '\n'
-
-          restore = 'Restore verified translations'
-          apply = 'Apply V0.4 expanded-home patch'
-          scripts = (shell_step(restore, '      - name: ' + apply, 'RESTORE'),
-                     shell_step(apply, '      - run: flutter pub get', 'PATCH04'))
-          for script in scripts:
-              subprocess.run(['bash', '--noprofile', '--norc', '-eo', 'pipefail'],
-                             input=script, text=True, check=True)
-          RUN_V04
-      - name: Verify and apply V0.4.1 patch
+              raise SystemExit('Unexpected V0.4 restoration block')
+          subprocess.run(['bash', '--noprofile', '--norc', '-eo', 'pipefail'],
+                         input='\n'.join(line[10:] for line in body) + '\n',
+                         text=True, check=True)
+          RUN_V041
+          git apply --check "$scratch/v041.patch"
+          git apply "$scratch/v041.patch"
+      - name: Verify and apply V0.5 patch
         shell: bash
         run: |
-          printf '%s  %s\n' '4b93de52cbbda09bde237274ad14f3c87f1062c759d92995115cda6e7092a2d6' v041.patch | sha256sum -c -
-          git apply --check v041.patch
-          git apply v041.patch
+          printf '%s  %s\n' '2b699b7f4cd6fc7c80ebaa0351c56473c6f354f3f060313ca910b6dff0166487' v05.patch | sha256sum -c -
+          git apply --check v05.patch
+          git apply v05.patch
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
@@ -64,11 +60,12 @@ jobs:
         with:
           flutter-version: '3.44.9'
       - run: flutter pub get
-      - run: flutter test --no-pub test/v041_expanded_home_test.dart
+      - run: flutter test --no-pub test/v041_expanded_home_test.dart test/v05_*test.dart
       - run: flutter build apk --debug --flavor fdroid --target-platform android-arm64 --dart-define=IS_FDROID=true
       - uses: actions/upload-artifact@v6
         with:
-          name: Trudido-ZH-041
+          name: Trudido-ZH-05
           path: build/app/outputs/flutter-apk/app-fdroid-debug.apk
           if-no-files-found: error
           retention-days: 7
+# END-05
