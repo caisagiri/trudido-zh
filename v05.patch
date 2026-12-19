@@ -1,0 +1,4789 @@
+diff --git a/android/app/src/main/AndroidManifest.xml b/android/app/src/main/AndroidManifest.xml
+index 4783b4e643e9710bf0c7378346edb9e024ef9ea7..c388d8dd8c924b35e98dc3e630c47db1150fff38 100644
+--- a/android/app/src/main/AndroidManifest.xml
++++ b/android/app/src/main/AndroidManifest.xml
+@@ -26,7 +26,7 @@
+     <uses-feature android:name="android.hardware.microphone" android:required="false" />
+     
+     <application
+-        android:label="Trudido 中文 0.4.1"
++        android:label="Trudido 中文 0.5"
+         android:name="${applicationName}"
+         android:icon="@mipmap/ic_launcher"
+         android:enableOnBackInvokedCallback="true">
+diff --git a/lib/controllers/event_controller.dart b/lib/controllers/event_controller.dart
+index 5a672defbafc2fa326ac9897221191c17cbb581c..b5d42547521c5f77af79c2cb4d56b8e9e44edf50 100644
+--- a/lib/controllers/event_controller.dart
++++ b/lib/controllers/event_controller.dart
+@@ -23,6 +23,7 @@ import '../providers/clock.dart';
+ import '../services/notification_service.dart';
+ import '../services/calendar_sync_service.dart';
+ import '../models/app_error.dart';
++import '../utils/local_event_dates.dart';
+ 
+ final eventControllerProvider =
+     NotifierProvider<EventController, AsyncValue<void>>(EventController.new);
+@@ -36,6 +37,12 @@ class EventController extends Notifier<AsyncValue<void>> {
+ 
+   List<Event> get events => ref.read(eventsProvider);
+ 
++  Future<void> _ensureEventsLoaded() =>
++      ref.read(eventsProvider.notifier).ensureLoaded();
++
++  void _publishEvents() =>
++      ref.read(eventsProvider.notifier).publishRepositoryEvents();
++
+   Future<void> add(Event event) async {
+     debugPrint('[EventController] Adding event: "${event.text}"');
+     debugPrint(
+@@ -43,10 +50,11 @@ class EventController extends Notifier<AsyncValue<void>> {
+     );
+     state = const AsyncLoading();
+     try {
++      await _ensureEventsLoaded();
+       await _repo.add(event);
++      _publishEvents();
+       await _scheduleNotifications(event);
+       await _syncToCalendar(event);
+-      await ref.read(eventsProvider.notifier).refresh();
+       state = const AsyncData(null);
+       debugPrint('[EventController] Event add complete');
+     } catch (e, st) {
+@@ -59,18 +67,19 @@ class EventController extends Notifier<AsyncValue<void>> {
+     debugPrint('[EventController] Updating event: "${updated.text}"');
+     state = const AsyncLoading();
+     try {
++      await _ensureEventsLoaded();
+       final existing = events.firstWhere(
+         (e) => e.id == updated.id,
+         orElse: () =>
+             throw const AppError(AppErrorType.notFound, 'Event not found'),
+       );
+-      await _cancelNotifications(existing);
+       await _repo.update(updated);
++      _publishEvents();
++      await _cancelNotifications(existing);
+       if (!updated.isCompleted) {
+         await _scheduleNotifications(updated);
+       }
+       await _syncToCalendar(updated);
+-      await ref.read(eventsProvider.notifier).refresh();
+       state = const AsyncData(null);
+       debugPrint('[EventController] Event update complete');
+     } catch (e, st) {
+@@ -80,175 +89,56 @@ class EventController extends Notifier<AsyncValue<void>> {
+   }
+ 
+   Future<void> toggleComplete(String id) async {
++    await _ensureEventsLoaded();
+     final event = events.firstWhere(
+       (e) => e.id == id,
+       orElse: () =>
+           throw const AppError(AppErrorType.notFound, 'Event not found'),
+     );
+-
++    final now = ref.read(clockProvider).now();
+     if (!event.isCompleted && event.isRecurring) {
+-      final nextOccurrence = _calculateNextOccurrence(event);
+-
+-      if (nextOccurrence != null) {
+-        final now = ref.read(clockProvider).now();
+-        final duration = event.duration;
+-        final newEvent = event.copyWith(
+-          id: now.millisecondsSinceEpoch.toString(),
+-          startDateTime: nextOccurrence,
+-          endDateTime: nextOccurrence.add(duration),
+-          isCompleted: false,
+-          completedAt: null,
+-          createdAt: now,
++      final rootId = event.parentRecurringEventId ?? event.id;
++      final root = events.where((item) => item.id == rootId).firstOrNull;
++      final series = root ?? event;
++      final next = nextLocalEventOccurrence(series, event);
++      if (next != null &&
++          !events.any(
++            (item) =>
++                item.parentRecurringEventId == rootId &&
++                localDate(eventLocalStart(item)) ==
++                    localDate(eventLocalStart(next)),
++          )) {
++        await add(
++          next.copyWith(
++            id: '${now.microsecondsSinceEpoch}-${event.id}',
++            createdAt: now,
++            parentRecurringEventId: rootId,
++          ),
+         );
+-        await add(newEvent);
+       }
+-
+-      final updated = event.copyWith(
+-        isCompleted: true,
+-        completedAt: ref.read(clockProvider).now(),
+-      );
+-      await update(updated);
+-    } else {
+-      final now = ref.read(clockProvider).now();
+-      final updated = event.copyWith(
++    }
++    await update(
++      event.copyWith(
+         isCompleted: !event.isCompleted,
+         completedAt: event.isCompleted ? null : now,
+-      );
+-      await update(updated);
+-    }
+-  }
+-
+-  DateTime? _calculateNextOccurrence(Event event) {
+-    if (!event.isRecurring) return null;
+-
+-    final now = ref.read(clockProvider).now();
+-    final currentStart = event.startDateTime;
+-
+-    if (event.repeatEndDate != null && now.isAfter(event.repeatEndDate!)) {
+-      return null;
+-    }
+-
+-    DateTime nextDate = currentStart;
+-
+-    switch (event.repeatType) {
+-      case 'daily':
+-        final interval = event.repeatInterval ?? 1;
+-        nextDate = currentStart.add(Duration(days: interval));
+-        break;
+-
+-      case 'weekly':
+-        final interval = event.repeatInterval ?? 1;
+-        final weeklyDays = event.repeatDays;
+-        if (weeklyDays != null && weeklyDays.isNotEmpty) {
+-          nextDate = _nextSelectedDay(currentStart, weeklyDays, interval);
+-        } else {
+-          nextDate = currentStart.add(Duration(days: 7 * interval));
+-        }
+-        break;
+-
+-      case 'monthly':
+-        final interval = event.repeatInterval ?? 1;
+-        final newMonth = currentStart.month + interval;
+-        final newYear = currentStart.year + (newMonth - 1) ~/ 12;
+-        final actualMonth = ((newMonth - 1) % 12) + 1;
+-
+-        final daysInMonth = DateTime(newYear, actualMonth + 1, 0).day;
+-        final actualDay = currentStart.day > daysInMonth
+-            ? daysInMonth
+-            : currentStart.day;
+-
+-        nextDate = DateTime(
+-          newYear,
+-          actualMonth,
+-          actualDay,
+-          currentStart.hour,
+-          currentStart.minute,
+-        );
+-        break;
+-
+-      case 'yearly':
+-        final interval = event.repeatInterval ?? 1;
+-        final newYear = currentStart.year + interval;
+-
+-        // Handle edge case: if day doesn't exist in target month, use last day
+-        final daysInMonth = DateTime(newYear, currentStart.month + 1, 0).day;
+-        final actualDay = currentStart.day > daysInMonth
+-            ? daysInMonth
+-            : currentStart.day;
+-
+-        nextDate = DateTime(
+-          newYear,
+-          currentStart.month,
+-          actualDay,
+-          currentStart.hour,
+-          currentStart.minute,
+-        );
+-        break;
+-
+-      case 'custom':
+-        if (event.repeatDays != null && event.repeatDays!.isNotEmpty) {
+-          final interval = event.repeatInterval ?? 1;
+-          nextDate = _nextSelectedDay(
+-            currentStart,
+-            event.repeatDays!,
+-            interval,
+-          );
+-        } else {
+-          final interval = event.repeatInterval ?? 1;
+-          nextDate = currentStart.add(Duration(days: interval));
+-        }
+-        break;
+-
+-      default:
+-        return null;
+-    }
+-
+-    if (event.repeatEndDate != null && nextDate.isAfter(event.repeatEndDate!)) {
+-      return null;
+-    }
+-
+-    return nextDate;
+-  }
+-
+-  /// Find the next date matching one of the selected [days] of the week.
+-  /// If a later selected day exists in the same week, return that day.
+-  /// Otherwise, advance to the first selected day of the next active week
+-  /// (respecting the week [interval]).
+-  static DateTime _nextSelectedDay(
+-    DateTime current,
+-    List<int> days,
+-    int interval,
+-  ) {
+-    final sorted = List<int>.from(days)..sort();
+-    final currentWeekday = current.weekday;
+-
+-    // Look for the next selected day later this week
+-    for (final day in sorted) {
+-      if (day > currentWeekday) {
+-        return current.add(Duration(days: day - currentWeekday));
+-      }
+-    }
+-
+-    // No more selected days this week — jump to the first selected day
+-    // of the next active week.
+-    final daysUntilEndOfWeek = 7 - currentWeekday;
+-    return current.add(
+-      Duration(days: daysUntilEndOfWeek + (interval - 1) * 7 + sorted.first),
++        clearCompletedAt: event.isCompleted,
++      ),
+     );
+   }
+ 
+   Future<void> delete(String id) async {
+     state = const AsyncLoading();
+     try {
++      await _ensureEventsLoaded();
+       final existing = events.firstWhere(
+         (e) => e.id == id,
+         orElse: () =>
+             throw const AppError(AppErrorType.notFound, 'Event not found'),
+       );
++      await _repo.delete(id);
++      _publishEvents();
+       await _cancelNotifications(existing);
+       await _deleteFromCalendar(id);
+-      await _repo.delete(id);
+-      await ref.read(eventsProvider.notifier).refresh();
+       state = const AsyncData(null);
+     } catch (e, st) {
+       state = AsyncError(e, st);
+@@ -258,17 +148,17 @@ class EventController extends Notifier<AsyncValue<void>> {
+   Future<void> bulkDelete(Iterable<String> ids) async {
+     state = const AsyncLoading();
+     try {
+-      for (final id in ids) {
+-        try {
+-          final event = events.firstWhere((e) => e.id == id);
+-          await _cancelNotifications(event);
+-          await _deleteFromCalendar(id);
+-        } catch (_) {
+-          // ignore missing event
+-        }
++      await _ensureEventsLoaded();
++      final selectedIds = ids.toSet();
++      final removed = events
++          .where((event) => selectedIds.contains(event.id))
++          .toList();
++      await _repo.bulkDelete(selectedIds);
++      _publishEvents();
++      for (final event in removed) {
++        await _cancelNotifications(event);
++        await _deleteFromCalendar(event.id);
+       }
+-      await _repo.bulkDelete(ids);
+-      await ref.read(eventsProvider.notifier).refresh();
+       state = const AsyncData(null);
+     } catch (e, st) {
+       state = AsyncError(e, st);
+@@ -278,8 +168,9 @@ class EventController extends Notifier<AsyncValue<void>> {
+   Future<void> bulkComplete(Iterable<String> ids) async {
+     state = const AsyncLoading();
+     try {
++      await _ensureEventsLoaded();
+       final now = ref.read(clockProvider).now();
+-      for (final id in ids) {
++      for (final id in ids.toList()) {
+         try {
+           final event = events.firstWhere((e) => e.id == id);
+           if (!event.isCompleted) {
+@@ -288,13 +179,13 @@ class EventController extends Notifier<AsyncValue<void>> {
+               completedAt: now,
+             );
+             await _repo.update(completed);
++            _publishEvents();
+             await _cancelNotifications(event);
+           }
+         } catch (_) {
+           // ignore missing event
+         }
+       }
+-      await ref.read(eventsProvider.notifier).refresh();
+       state = const AsyncData(null);
+     } catch (e, st) {
+       state = AsyncError(e, st);
+@@ -314,7 +205,7 @@ class EventController extends Notifier<AsyncValue<void>> {
+     // Schedule reminders relative to startDateTime
+     for (final offset in event.reminderOffsetsMinutes.toSet()) {
+       if (offset < 0) continue;
+-      final when = event.startDateTime.subtract(Duration(minutes: offset));
++      final when = eventLocalStart(event).subtract(Duration(minutes: offset));
+       if (when.isAfter(now)) {
+         await _notifications.scheduleTaskNotification(
+           taskId: event.id,
+diff --git a/lib/models/event.dart b/lib/models/event.dart
+index f10dbde17d101f87697f6ed4543f5e668499a697..aaf74bdc5016a4aa61c01a66d0efdd50ecd82b57 100644
+--- a/lib/models/event.dart
++++ b/lib/models/event.dart
+@@ -17,6 +17,8 @@
+ import 'package:hive/hive.dart';
+ import 'package:uuid/uuid.dart';
+ 
++import '../utils/local_event_dates.dart';
++
+ part 'event.g.dart';
+ 
+ /// Represents a calendar event, separate from tasks.
+@@ -136,6 +138,7 @@ class Event extends HiveObject {
+     String? priority,
+     List<String>? tags,
+     DateTime? completedAt,
++    bool clearCompletedAt = false,
+     String? notes,
+     String? folderId,
+     List<int>? reminderOffsetsMinutes,
+@@ -161,7 +164,7 @@ class Event extends HiveObject {
+       endDateTime: endDateTime ?? this.endDateTime,
+       priority: priority ?? this.priority,
+       tags: tags ?? this.tags,
+-      completedAt: completedAt ?? this.completedAt,
++      completedAt: clearCompletedAt ? null : completedAt ?? this.completedAt,
+       notes: notes ?? this.notes,
+       folderId: folderId ?? this.folderId,
+       reminderOffsetsMinutes:
+@@ -252,42 +255,33 @@ class Event extends HiveObject {
+ 
+   // Helper methods
+ 
+-  /// Whether this event spans multiple days.
+-  bool get isMultiDay {
+-    final s = DateTime(
+-      startDateTime.year,
+-      startDateTime.month,
+-      startDateTime.day,
+-    );
+-    final e = DateTime(endDateTime.year, endDateTime.month, endDateTime.day);
+-    return e.isAfter(s);
+-  }
+-
+-  /// Whether this event is an all-day event (starts at midnight and ends at midnight).
+-  bool get isAllDay {
+-    return startDateTime.hour == 0 &&
+-        startDateTime.minute == 0 &&
+-        endDateTime.hour == 0 &&
+-        endDateTime.minute == 0;
+-  }
+-
+-  /// Check if this event occurs on a specific date.
+-  bool occursOn(DateTime day) {
+-    final d = DateTime(day.year, day.month, day.day);
+-    final s = DateTime(
+-      startDateTime.year,
+-      startDateTime.month,
+-      startDateTime.day,
+-    );
+-    final e = DateTime(endDateTime.year, endDateTime.month, endDateTime.day);
+-    return (d.isAtSameMomentAs(s) || d.isAfter(s)) &&
+-        (d.isAtSameMomentAs(e) || d.isBefore(e));
+-  }
+-
+-  /// Whether the event has already ended.
++  /// Whether the stored endpoints are on different dates.
++  bool get isMultiDay =>
++      localDate(eventLocalEnd(this)).isAfter(localDate(eventLocalStart(this)));
++
++  // V0.4.1 has no all-day flag: it writes two local midnights, inclusive.
++  // New all-day records use two UTC civil dates; new timed records use a UTC
++  // start and a local end even when both wall times are exactly midnight.
++  // Hive's existing DateTime adapter preserves the UTC bit, with no migration.
++  bool get isAllDay =>
++      startDateTime.isUtc == endDateTime.isUtc &&
++      _isMidnight(startDateTime) &&
++      _isMidnight(endDateTime);
++
++  static bool _isMidnight(DateTime value) =>
++      value.hour == 0 &&
++      value.minute == 0 &&
++      value.second == 0 &&
++      value.millisecond == 0 &&
++      value.microsecond == 0;
++
++  /// Membership for this stored occurrence; use eventsForLocalDate for series.
++  bool occursOn(DateTime day) => eventOccurrenceOnLocalDate(this, day);
++
++  /// Whether the event's end boundary has passed.
+   bool hasEndedAt([DateTime? now]) {
+     final currentTime = now ?? DateTime.now();
+-    return currentTime.isAfter(endDateTime);
++    return !currentTime.isBefore(eventEndExclusive(this));
+   }
+ 
+   bool get hasEnded => hasEndedAt();
+diff --git a/lib/providers/app_providers.dart b/lib/providers/app_providers.dart
+index bad93526efedf2fc6cd2983fd58d7efd4d1c0060..4a3ff0bc1b9583cb0898177125fb0a41f732feb7 100644
+--- a/lib/providers/app_providers.dart
++++ b/lib/providers/app_providers.dart
+@@ -24,6 +24,8 @@ import '../services/preferences_service.dart';
+ import '../services/lifecycle_sync_observer.dart';
+ import '../theme/spacing_tokens.dart';
+ import 'clock.dart';
++import 'local_date_providers.dart';
++import '../utils/local_event_dates.dart';
+ import '../utils/state_notifiers.dart';
+ 
+ /// Singleton preferences service provider.
+@@ -70,36 +72,54 @@ final tasksProvider = NotifierProvider<_TasksNotifier, List<Todo>>(
+   _TasksNotifier.new,
+ );
+ 
+-class _EventsNotifier extends Notifier<List<Event>> {
+-  EventRepository get repo => ref.read(eventRepositoryProvider);
++final _eventDataProvider = AsyncNotifierProvider<_EventData, List<Event>>(
++  _EventData.new,
++);
+ 
++class _EventData extends AsyncNotifier<List<Event>> {
+   @override
+-  List<Event> build() {
+-    _load();
+-    return const [];
++  Future<List<Event>> build() async {
++    final repo = ref.watch(eventRepositoryProvider);
++    final now = ref.watch(clockProvider).now();
++    await repo.load();
++    if (PreferencesService().snapshot.autoCompleteEvents) {
++      final toComplete = repo.events
++          .where((e) => !e.isCompleted && !e.isDeleted && e.hasEndedAt(now))
++          .toList();
++      for (final event in toComplete) {
++        await repo.update(event.copyWith(isCompleted: true, completedAt: now));
++      }
++    }
++    return repo.events;
+   }
+ 
+-  Future<void> _load() async {
+-    await repo.load();
+-    await _autoCompleteEndedEvents();
+-    state = repo.events;
++  void publish(List<Event> events) => state = AsyncData(events);
++}
++
++/// Read state is separate from the legacy list so empty is not confused with
++/// initial loading or an error. The list may retain previously loaded data.
++final eventsLoadStateProvider = Provider<AsyncValue<void>>(
++  (ref) => ref.watch(_eventDataProvider).whenData<void>((_) {}),
++);
++
++class _EventsNotifier extends Notifier<List<Event>> {
++  @override
++  List<Event> build() => ref.watch(_eventDataProvider).value ?? const [];
++
++  Future<void> ensureLoaded() async {
++    await ref.read(_eventDataProvider.future);
+   }
+ 
+   Future<void> refresh() async {
+-    await repo.load();
+-    await _autoCompleteEndedEvents();
+-    state = repo.events;
++    ref.invalidate(_eventDataProvider);
++    await ref.read(_eventDataProvider.future);
+   }
+ 
+-  Future<void> _autoCompleteEndedEvents() async {
+-    if (!PreferencesService().snapshot.autoCompleteEvents) return;
+-    final now = DateTime.now();
+-    final toComplete = repo.events
+-        .where((e) => !e.isCompleted && !e.isDeleted && e.hasEndedAt(now))
+-        .toList();
+-    for (final event in toComplete) {
+-      await repo.update(event.copyWith(isCompleted: true, completedAt: now));
+-    }
++  /// Publish successful local writes immediately, without waiting for optional
++  /// calendar or notification operations, and without rereading the Hive box.
++  void publishRepositoryEvents() {
++    final events = ref.read(eventRepositoryProvider).events;
++    ref.read(_eventDataProvider.notifier).publish(events);
+   }
+ }
+ 
+@@ -123,8 +143,7 @@ final todayActiveTasksProvider = Provider<List<Todo>>((ref) {
+ /// Events occurring today.
+ final todayEventsProvider = Provider<List<Event>>((ref) {
+   final all = ref.watch(eventsProvider);
+-  final today = ref.watch(clockProvider).now();
+-  return all.where((e) => e.occursOn(today)).toList();
++  return eventsForLocalDate(all, ref.watch(localNowProvider));
+ });
+ 
+ /// Guard helper turning exceptions into AsyncValue.
+diff --git a/lib/providers/filter_providers.dart b/lib/providers/filter_providers.dart
+index 5062ba97ef9908cbeff96221c161d5aff0fd1b88..294e409beca039b81db87b05d2db3e468efc977a 100644
+--- a/lib/providers/filter_providers.dart
++++ b/lib/providers/filter_providers.dart
+@@ -24,6 +24,7 @@ import 'package:shared_preferences/shared_preferences.dart';
+ import '../models/todo.dart';
+ import '../models/event.dart';
+ import '../utils/date_search_parser.dart';
++import '../utils/local_event_dates.dart';
+ import 'app_providers.dart';
+ import '../controllers/preferences_controller.dart';
+ import '../services/folder_provider.dart';
+@@ -489,6 +490,7 @@ final filteredEventsProvider = Provider<List<Event>>((ref) {
+   final selectedFolder = ref.watch(selectedFolderProvider);
+ 
+   var filtered = events.where((event) {
++    if (event.isDeleted) return false;
+     if (selectedFolder != null && event.folderId != selectedFolder) {
+       return false;
+     }
+@@ -521,26 +523,32 @@ final filteredEventsProvider = Provider<List<Event>>((ref) {
+   return filtered;
+ });
+ 
+-/// Events occurring on a specific date (for calendar day selection).
+-final eventsForDateProvider = Provider.family<List<Event>, DateTime>((
+-  ref,
+-  date,
+-) {
++/// Preserve the load/error state alongside the filtered raw records.
++final filteredEventsStateProvider = Provider<AsyncValue<List<Event>>>((ref) {
++  final load = ref.watch(eventsLoadStateProvider);
+   final events = ref.watch(filteredEventsProvider);
+-  return events.where((e) => e.occursOn(date)).toList();
++  return load.whenData((_) => events);
+ });
+ 
++/// Events occurring on a specific device-local calendar date.
++final eventsForDateProvider = Provider.autoDispose.family<List<Event>, DateTime>((
++  ref,
++  date,
++) => eventsForLocalDate(ref.watch(filteredEventsProvider), date));
++
++final eventsForLocalDateStateProvider = Provider.autoDispose
++    .family<AsyncValue<List<Event>>, DateTime>((ref, date) {
++      return ref.watch(filteredEventsStateProvider).whenData(
++        (events) => eventsForLocalDate(events, date),
++      );
++    });
++
+ /// Provider for events filtered by search date
+ final eventsForSearchDateProvider = Provider<List<Event>>((ref) {
+   final searchDate = ref.watch(searchDateProvider);
+   if (searchDate == null) return [];
+ 
+-  final allEvents = ref.watch(eventsProvider);
+-  return allEvents.where((event) {
+-    return event.occursOn(searchDate);
+-  }).toList()..sort((a, b) {
+-    return a.startDateTime.compareTo(b.startDateTime);
+-  });
++  return eventsForLocalDate(ref.watch(eventsProvider), searchDate);
+ });
+ 
+ // ─────────────────────────────────────────────────────────────────────────
+diff --git a/lib/providers/local_date_providers.dart b/lib/providers/local_date_providers.dart
+new file mode 100644
+index 0000000000000000000000000000000000000000..6662955c902740ef31fcf37f66483eaef95f9368
+--- /dev/null
++++ b/lib/providers/local_date_providers.dart
+@@ -0,0 +1,51 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++
++import 'dart:async';
++
++import 'package:flutter/widgets.dart';
++import 'package:flutter_riverpod/flutter_riverpod.dart';
++
++import '../utils/local_event_dates.dart';
++import 'clock.dart';
++
++/// Device-local clock for calendar views. Re-sample actual time at each minute
++/// boundary (including midnight) and as soon as the app resumes.
++final localNowProvider = NotifierProvider.autoDispose<_LocalNow, DateTime>(
++  _LocalNow.new,
++);
++
++class _LocalNow extends Notifier<DateTime> {
++  @override
++  DateTime build() {
++    final clock = ref.watch(clockProvider);
++    final now = eventLocalTime(clock.now());
++    if (clock is FixedClock) return now;
++
++    final buildRef = ref;
++    Timer? timer;
++    late VoidCallback tick;
++    void arm(DateTime sampled) {
++      timer?.cancel();
++      const minute = Duration.microsecondsPerMinute;
++      final elapsed =
++          sampled.second * Duration.microsecondsPerSecond +
++          sampled.millisecond * Duration.microsecondsPerMillisecond +
++          sampled.microsecond;
++      timer = Timer(Duration(microseconds: minute - elapsed), tick);
++    }
++
++    tick = () {
++      if (!buildRef.mounted) return;
++      final sampled = eventLocalTime(clock.now());
++      state = sampled;
++      arm(sampled);
++    };
++    arm(now);
++    final listener = AppLifecycleListener(onResume: tick);
++    ref.onDispose(() {
++      timer?.cancel();
++      listener.dispose();
++    });
++    return now;
++  }
++}
+diff --git a/lib/screens/bin_screen.dart b/lib/screens/bin_screen.dart
+index 1cd7724ed529ac79cac24dfbac48d6b090e8703a..d9ee3c93feb1fadc75870aa1cd5f253cd736a5da 100644
+--- a/lib/screens/bin_screen.dart
++++ b/lib/screens/bin_screen.dart
+@@ -202,7 +202,7 @@ class _BinScreenState extends ConsumerState<BinScreen>
+                       .read(eventRepositoryProvider)
+                       .restoreEvent(event.id);
+                   _loadData();
+-                  final _ = ref.refresh(eventsProvider);
++                  await ref.read(eventsProvider.notifier).refresh();
+                 },
+               ),
+               ExpressiveIconButton(
+diff --git a/lib/screens/event_editor_screen.dart b/lib/screens/event_editor_screen.dart
+index e2d226ffb4567fa95ab30af3014cedf2fced70fe..cd904c2d5900aa4644db4e6f67f1eebec532e1a6 100644
+--- a/lib/screens/event_editor_screen.dart
++++ b/lib/screens/event_editor_screen.dart
+@@ -28,6 +28,7 @@ import '../widgets/mention_autocomplete_popup.dart';
+ import '../widgets/mention_text.dart';
+ import '../widgets/backlinks_section.dart';
+ import '../utils/date_formatters.dart';
++import '../utils/local_event_dates.dart';
+ import '../utils/week_start_utils.dart';
+ import '../utils/mention_parser.dart';
+ import '../utils/mention_navigator.dart';
+@@ -108,21 +109,15 @@ class _EventEditorScreenState extends ConsumerState<EventEditorScreen> {
+     // Initialize from existing event if editing
+     if (widget.event != null) {
+       final e = widget.event!;
+-      _startDate = DateTime(
+-        e.startDateTime.year,
+-        e.startDateTime.month,
+-        e.startDateTime.day,
+-      );
+-      _endDate = DateTime(
+-        e.endDateTime.year,
+-        e.endDateTime.month,
+-        e.endDateTime.day,
+-      );
++      final start = eventLocalStart(e);
++      final end = eventLocalEnd(e);
++      _startDate = localDate(start);
++      _endDate = localDate(end);
+       _isAllDay = e.isAllDay;
+       _tags = List<String>.from(e.tags);
+       if (!_isAllDay) {
+-        _startTime = TimeOfDay.fromDateTime(e.startDateTime);
+-        _endTime = TimeOfDay.fromDateTime(e.endDateTime);
++        _startTime = TimeOfDay.fromDateTime(start);
++        _endTime = TimeOfDay.fromDateTime(end);
+       }
+       _priority = e.priority;
+       _reminderOffsetsMinutes = List<int>.from(e.reminderOffsetsMinutes);
+@@ -1396,13 +1391,14 @@ class _EventEditorScreenState extends ConsumerState<EventEditorScreen> {
+       final endDate = _endDate ?? startDate;
+ 
+       if (_isAllDay) {
+-        // All-day event: midnight to midnight
+-        startDateTime = DateTime(
++        // Use UTC as a floating Y/M/D encoding, not as a timed instant. The
++        // editor and Hive keep the existing inclusive-date representation.
++        startDateTime = DateTime.utc(
+           startDate.year,
+           startDate.month,
+           startDate.day,
+         );
+-        endDateTime = DateTime(endDate.year, endDate.month, endDate.day);
++        endDateTime = DateTime.utc(endDate.year, endDate.month, endDate.day);
+       } else {
+         final sTime = _startTime ?? const TimeOfDay(hour: 9, minute: 0);
+         final eTime =
+@@ -1430,6 +1426,10 @@ class _EventEditorScreenState extends ConsumerState<EventEditorScreen> {
+         endDateTime = startDateTime.add(const Duration(hours: 1));
+       }
+ 
++      if (!_isAllDay) {
++        startDateTime = encodeTimedEventStart(startDateTime, endDateTime);
++      }
++
+       // Default reminder for new events with a start time
+       final reminders =
+           _reminderOffsetsMinutes.isEmpty && !_isAllDay && widget.event == null
+diff --git a/lib/screens/home_screen.dart b/lib/screens/home_screen.dart
+index f67db64d62d86661b531664279d137d7ed15c40d..d982fda788624d42464ece6f58751a408a115f4a 100644
+--- a/lib/screens/home_screen.dart
++++ b/lib/screens/home_screen.dart
+@@ -27,6 +27,8 @@ import '../services/default_tab_service.dart';
+ import '../services/widget_service.dart';
+ import '../repositories/note_folder_repository.dart';
+ import '../widgets/todo_list_tab.dart';
++import '../widgets/expanded_agenda_tab.dart';
++import '../widgets/expanded_agenda_pane.dart';
+ import '../widgets/fab_menu.dart';
+ import 'overview_tab.dart';
+ import '../main.dart'
+@@ -163,17 +165,28 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
+         onCreateEvent: showAddEventDialog,
+         onCreateNote: createNewNote,
+         onCreateVaultNote: createVaultNote,
++        onOpenExpandedAgenda: isExpanded ? () {
++          final previous = ref.read(expandedAgendaSelectionProvider);
++          ref.read(expandedAgendaSelectionProvider.notifier).update(
++            ExpandedAgendaSelection(date: previous.date, month: previous.month, view: ExpandedAgendaView.all),
++          );
++        } : null,
+       ),
+-      const TodoListTab(),
++      isExpanded
++          ? ExpandedAgendaTab(
++              onCreateTodo: (date) => showAddTaskDialog(initialDate: date, useCalendarSelection: false),
++              onCreateEvent: (date) => showAddEventDialog(initialDate: date, useCalendarSelection: false),
++            )
++          : const TodoListTab(),
+       const NotesScreen(),
+     ];
+ 
+-    final hasOpenFabMenu = fabMenuExpanded && !(isExpanded && currentTab == 0);
++    final hasOpenFabMenu = fabMenuExpanded && !(isExpanded && currentTab < 2);
+     if (fabMenuExpanded && !hasOpenFabMenu) {
+       WidgetsBinding.instance.addPostFrameCallback((_) {
+         if (mounted &&
+             MediaQuery.sizeOf(context).width >= 600 &&
+-            ref.read(currentTabProvider) == 0) {
++            ref.read(currentTabProvider) < 2) {
+           ref.read(fabMenuExpandedProvider.notifier).update(false);
+         }
+       });
+@@ -271,8 +284,9 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
+ 
+     // Share the drawer-enabled scaffold across fold states.
+     final expandedOverview = isExpanded && currentTab == 0;
+-    final reserveOverviewNavSpace =
+-        expandedOverview && !ref.watch(searchModeProvider);
++    final expandedAgenda = isExpanded && currentTab == 1;
++    final reserveNavSpace =
++        (expandedOverview || expandedAgenda) && !ref.watch(searchModeProvider);
+     final floatingNav = ref.watch(
+       preferencesStateProvider.select((p) => p.floatingNavBar),
+     );
+@@ -281,7 +295,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
+       children: [
+         Scaffold(
+           key: _scaffoldKey,
+-          extendBody: !reserveOverviewNavSpace && floatingNav,
++          extendBody: !reserveNavSpace && floatingNav,
+           extendBodyBehindAppBar: isSpatialCanvas,
+           drawer: HomeNavigationDrawer(
+             currentTab: currentTab,
+@@ -338,7 +352,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
+                         ),
+                       ),
+                 // Quick Input Bar (experimental mode) - inside Scaffold so it goes behind drawer
+-                if (useQuickInputBar)
++                if (useQuickInputBar && !expandedAgenda)
+                   QuickInputBottomArea(
+                     currentTab: currentTab,
+                     onAddTask: showAddTaskDialog,
+@@ -363,11 +377,13 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
+         ),
+         // Backdrop overlay (only for FAB menu mode)
+         if (!expandedOverview &&
++            !expandedAgenda &&
+             !useQuickInputBar &&
+             !ref.watch(searchModeProvider))
+           const FabMenuScreenBackdrop(),
+-        // Expanded overview has contextual creation actions instead.
++        // Expanded home and agenda have contextual creation actions instead.
+         if (!expandedOverview &&
++            !expandedAgenda &&
+             !useQuickInputBar &&
+             !ref.watch(searchModeProvider))
+           Builder(
+diff --git a/lib/screens/home_screen_actions.dart b/lib/screens/home_screen_actions.dart
+index dd6d8794812b121f235f6a868db05ec4b3a8d52a..de6b0f36fda66125cd236fac3b0cbcd745f743a8 100644
+--- a/lib/screens/home_screen_actions.dart
++++ b/lib/screens/home_screen_actions.dart
+@@ -52,15 +52,12 @@ mixin HomeScreenActions<T extends ConsumerStatefulWidget> on ConsumerState<T> {
+   TextEditingController get searchController;
+ 
+   /// Show add task dialog
+-  void showAddTaskDialog({DateTime? initialDate, String? presetTitle}) {
+-    final viewType = ref.read(taskViewTypeProvider);
+-    final selectedDate = ref.read(selectedCalendarDateProvider);
+-
+-    final DateTime? preset =
+-        initialDate ??
+-        ((viewType == TaskViewType.calendar && selectedDate != null)
+-            ? selectedDate
+-            : null);
++  void showAddTaskDialog({
++    DateTime? initialDate,
++    String? presetTitle,
++    bool useCalendarSelection = true,
++  }) {
++    final preset = initialDate ?? (useCalendarSelection ? _calendarPreset() : null);
+ 
+     AnimatedNavigation.pushContainerTransform(
+       context,
+@@ -87,16 +84,18 @@ mixin HomeScreenActions<T extends ConsumerStatefulWidget> on ConsumerState<T> {
+     );
+   }
+ 
++  DateTime? _calendarPreset() =>
++      ref.read(taskViewTypeProvider) == TaskViewType.calendar
++          ? ref.read(selectedCalendarDateProvider)
++          : null;
++
+   /// Show add event dialog
+-  void showAddEventDialog({DateTime? initialDate, String? presetTitle}) {
+-    final viewType = ref.read(taskViewTypeProvider);
+-    final selectedDate = ref.read(selectedCalendarDateProvider);
+-
+-    final DateTime? preset =
+-        initialDate ??
+-        ((viewType == TaskViewType.calendar && selectedDate != null)
+-            ? selectedDate
+-            : null);
++  void showAddEventDialog({
++    DateTime? initialDate,
++    String? presetTitle,
++    bool useCalendarSelection = true,
++  }) {
++    final preset = initialDate ?? (useCalendarSelection ? _calendarPreset() : null);
+ 
+     AnimatedNavigation.pushContainerTransform(
+       context,
+diff --git a/lib/screens/overview_tab.dart b/lib/screens/overview_tab.dart
+index ed0b10602f9e6be8026a21162cb606d904a8a26f..9fd58b97f228a59a62a65cf754225c115c3e385b 100644
+--- a/lib/screens/overview_tab.dart
++++ b/lib/screens/overview_tab.dart
+@@ -33,6 +33,7 @@ import '../services/greeting_service.dart';
+ import '../services/storage_service.dart';
+ import '../widgets/greeting_header.dart' show userNameProvider;
+ import '../providers/filter_providers.dart';
++import '../providers/local_date_providers.dart';
+ import '../providers/notes_providers.dart';
+ import '../repositories/note_folder_repository.dart';
+ import '../models/todo.dart';
+@@ -63,6 +64,7 @@ import '../screens/backup_settings_page.dart';
+ import '../screens/bin_settings_screen.dart';
+ import '../theme/spacing_tokens.dart';
+ import '../utils/animated_navigation.dart';
++import '../utils/local_event_dates.dart';
+ import '../widgets/common/common.dart';
+ 
+ /// Live clock that emits the current time and refreshes every minute.
+@@ -90,12 +92,12 @@ final overviewTodosProvider = Provider<List<Todo>>((ref) {
+   return ref.watch(expandedOverviewTodosProvider).take(5).toList();
+ });
+ 
+-/// Shows up to 5 upcoming / ongoing events that haven't ended yet.
++/// The current device-local day and the following six dates. A spanning
++/// occurrence renders once here, without truncating today's valid entries.
+ final overviewEventsProvider = Provider<List<app_event.Event>>((ref) {
+   final events = ref.watch(eventsProvider);
+-  final upcoming = events.where((e) => !e.isCompleted && !e.hasEnded).toList()
+-    ..sort((a, b) => a.startDateTime.compareTo(b.startDateTime));
+-  return upcoming.take(5).toList();
++  final now = ref.watch(localNowProvider);
++  return eventsForLocalDateRange(events, now, 7);
+ });
+ 
+ /// The 2 most recently updated notes (excluding vault notes).
+@@ -179,6 +181,7 @@ class OverviewTab extends ConsumerStatefulWidget {
+   final VoidCallback? onCreateEvent;
+   final VoidCallback? onCreateNote;
+   final VoidCallback? onCreateVaultNote;
++  final VoidCallback? onOpenExpandedAgenda;
+ 
+   const OverviewTab({
+     super.key,
+@@ -188,6 +191,7 @@ class OverviewTab extends ConsumerStatefulWidget {
+     this.onCreateEvent,
+     this.onCreateNote,
+     this.onCreateVaultNote,
++    this.onOpenExpandedAgenda,
+   });
+ 
+   static const _sectionLabels = {
+@@ -324,6 +328,7 @@ class _OverviewTabState extends ConsumerState<OverviewTab>
+                   widget.onCreateTodo,
+                   _TodosSection(
+                     onCreate: widget.onCreateTodo,
++                    onOpenExpandedAgenda: widget.onOpenExpandedAgenda,
+                     scrollContents: fixed,
+                   ),
+                 );
+@@ -332,6 +337,7 @@ class _OverviewTabState extends ConsumerState<OverviewTab>
+                   widget.onCreateEvent,
+                   _EventsSection(
+                     onCreate: widget.onCreateEvent,
++                    onOpenExpandedAgenda: widget.onOpenExpandedAgenda,
+                     scrollContents: fixed,
+                   ),
+                 );
+@@ -1031,7 +1037,12 @@ void _openOverviewList(WidgetRef ref, String type) {
+ class _TodosSection extends ConsumerWidget {
+   final VoidCallback? onCreate;
+   final bool scrollContents;
+-  const _TodosSection({this.onCreate, this.scrollContents = false});
++  final VoidCallback? onOpenExpandedAgenda;
++  const _TodosSection({
++    this.onCreate,
++    this.scrollContents = false,
++    this.onOpenExpandedAgenda,
++  });
+   bool get preview => onCreate != null;
+ 
+   @override
+@@ -1052,9 +1063,14 @@ class _TodosSection extends ConsumerWidget {
+         title: '待办事项',
+         icon: Icons.checklist,
+         compact: preview,
+-        onSeeAll: () => preview
+-            ? _openOverviewList(ref, 'tasks_only')
+-            : ref.read(currentTabProvider.notifier).setTab(1),
++        onSeeAll: () {
++          onOpenExpandedAgenda?.call();
++          if (preview || onOpenExpandedAgenda != null) {
++            _openOverviewList(ref, 'tasks_only');
++          } else {
++            ref.read(currentTabProvider.notifier).setTab(1);
++          }
++        },
+       ),
+       children: [
+         if (todos.isEmpty && !preview)
+@@ -1097,12 +1113,21 @@ class _TodosSection extends ConsumerWidget {
+ class _EventsSection extends ConsumerWidget {
+   final VoidCallback? onCreate;
+   final bool scrollContents;
+-  const _EventsSection({this.onCreate, this.scrollContents = false});
++  final VoidCallback? onOpenExpandedAgenda;
++  const _EventsSection({
++    this.onCreate,
++    this.scrollContents = false,
++    this.onOpenExpandedAgenda,
++  });
+   bool get preview => onCreate != null;
+ 
+   @override
+   Widget build(BuildContext context, WidgetRef ref) {
+     final events = ref.watch(overviewEventsProvider);
++    final now = ref.watch(localNowProvider);
++    final load = events.isEmpty ? ref.watch(eventsLoadStateProvider) : null;
++    final loading = load?.isLoading == true && load?.hasError != true;
++    final failed = load?.hasError == true;
+     final theme = Theme.of(context);
+     final colorScheme = theme.colorScheme;
+     final spacing = ref.watch(adaptiveSpacingProvider);
+@@ -1116,19 +1141,38 @@ class _EventsSection extends ConsumerWidget {
+       name: 'events',
+       onCreate: onCreate,
+       scrollContents: scrollContents,
+-      emptyPrompt: events.isEmpty ? '添加新日程' : null,
++      emptyPrompt: events.isEmpty && !loading && !failed ? '添加新日程' : null,
+       narrowGap: spacing.s8,
+       header: _SectionHeader(
+         onCreate: onCreate,
+         title: '近期日程',
+         icon: Icons.event,
+         compact: preview,
+-        onSeeAll: () => preview
+-            ? _openOverviewList(ref, 'events_only')
+-            : ref.read(currentTabProvider.notifier).setTab(1),
++        onSeeAll: () {
++          onOpenExpandedAgenda?.call();
++          if (preview || onOpenExpandedAgenda != null) {
++            _openOverviewList(ref, 'events_only');
++          } else {
++            ref.read(currentTabProvider.notifier).setTab(1);
++          }
++        },
+       ),
+       children: [
+-        if (events.isEmpty && !preview)
++        if (loading)
++          _EmptyCard(icon: Icons.hourglass_empty, message: '正在加载日程…')
++        else if (failed)
++          TextButton.icon(
++            onPressed: () async {
++              try {
++                await ref.read(eventsProvider.notifier).refresh();
++              } catch (_) {
++                // The provider retains the error for rendering this retry UI.
++              }
++            },
++            icon: const Icon(Icons.refresh),
++            label: const Text('读取日程失败，重试'),
++          )
++        else if (events.isEmpty && !preview)
+           _EmptyCard(icon: Icons.event_available, message: '近期没有日程')
+         else
+           ...events.map((event) {
+@@ -1136,12 +1180,17 @@ class _EventsSection extends ConsumerWidget {
+                 ? Color(event.color!)
+                 : colorScheme.tertiary;
+             final isAllDay = event.isAllDay;
++            final start = eventLocalStart(event);
++            final end = eventLocalEnd(event);
+             final timeText = isAllDay
+                 ? '全天'
+-                : '${timeFormat.format(event.startDateTime)} – ${timeFormat.format(event.endDateTime)}';
++                : eventHasExplicitEnd(event)
++                ? '${timeFormat.format(start)} – ${timeFormat.format(end)}'
++                : timeFormat.format(start);
+             final dateText = event.isMultiDay
+-                ? '${dateFormat.format(event.startDateTime)} – ${dateFormat.format(event.endDateTime)}'
+-                : dateFormat.format(event.startDateTime);
++                ? '${dateFormat.format(start)} – ${dateFormat.format(end)}'
++                : dateFormat.format(start);
++            final status = eventStatusLabel(event, now);
+ 
+             return Padding(
+               padding: EdgeInsets.only(bottom: spacing.s4),
+@@ -1158,7 +1207,7 @@ class _EventsSection extends ConsumerWidget {
+                     AnimatedNavigation.pushContainerTransform(
+                       context,
+                       EventEditorScreen(
+-                        event: event,
++                        event: eventSeriesSource(ref.read(eventsProvider), event),
+                         onSave: (updated) => ref
+                             .read(eventControllerProvider.notifier)
+                             .update(updated),
+@@ -1189,7 +1238,7 @@ class _EventsSection extends ConsumerWidget {
+                                 ),
+                                 SizedBox(height: spacing.s2),
+                                 Text(
+-                                  '$dateText · $timeText',
++                                  '$dateText · $timeText${status == null ? '' : ' · $status'}',
+                                   maxLines: preview ? 2 : null,
+                                   overflow: preview
+                                       ? TextOverflow.ellipsis
+diff --git a/lib/services/calendar_sync_service.dart b/lib/services/calendar_sync_service.dart
+index d6fee99487de3855ddace12dd06b085f2bdf4491..6bd2f77494b2c3548ced187f906003dc76d2e731 100644
+--- a/lib/services/calendar_sync_service.dart
++++ b/lib/services/calendar_sync_service.dart
+@@ -20,6 +20,7 @@ import 'package:flutter/foundation.dart';
+ import 'package:shared_preferences/shared_preferences.dart';
+ import '../models/todo.dart';
+ import '../models/event.dart' as app_event;
++import '../utils/local_event_dates.dart';
+ 
+ /// Represents a selected calendar for sync
+ class SelectedCalendar {
+@@ -872,6 +873,8 @@ class CalendarSyncService {
+       if (!hasPerms) return false;
+ 
+       final existingEventId = _getEventId(event.id, exportCal.id);
++      final start = eventLocalStart(event);
++      final end = eventEndExclusive(event);
+ 
+       if (existingEventId != null) {
+         try {
+@@ -879,8 +882,8 @@ class CalendarSyncService {
+             eventId: existingEventId,
+             title: _formatAppEventTitle(event),
+             description: _formatAppEventDescription(event),
+-            startDate: event.startDateTime,
+-            endDate: event.endDateTime,
++            startDate: start,
++            endDate: end,
+             isAllDay: event.isAllDay,
+           );
+           return true;
+@@ -893,8 +896,8 @@ class CalendarSyncService {
+         calendarId: exportCal.id,
+         title: _formatAppEventTitle(event),
+         description: _formatAppEventDescription(event),
+-        startDate: event.startDateTime,
+-        endDate: event.endDateTime,
++        startDate: start,
++        endDate: end,
+         isAllDay: event.isAllDay,
+       );
+ 
+@@ -936,7 +939,7 @@ class CalendarSyncService {
+ 
+     try {
+       final event = await _calendarPlugin.getEvent(eventId);
+-      if (event == null) return null;
++      if (event == null || event.status == EventStatus.canceled) return null;
+ 
+       SelectedCalendar? sourceCalendar;
+       for (final cal in importCalendars) {
+@@ -955,14 +958,10 @@ class CalendarSyncService {
+         }
+       }
+ 
+-      final appEvent = app_event.Event(
+-        text: event.title,
+-        notes: event.description,
+-        startDateTime: event.startDate,
+-        endDateTime: event.endDate,
+-        sourceCalendarColor: sourceCalendar?.color,
+-        sourceCalendarName: sourceCalendar?.name,
+-        uid: eventId,
++      final appEvent = _asLocalEvent(
++        event,
++        color: sourceCalendar?.color,
++        calendarName: sourceCalendar?.name,
+       );
+ 
+       await _markEventImported(eventId, appEvent.id);
+@@ -1007,14 +1006,11 @@ class CalendarSyncService {
+           continue;
+         }
+ 
+-        final appEvent = app_event.Event(
+-          text: event.title,
+-          notes: event.description,
+-          startDateTime: event.startDate,
+-          endDateTime: event.endDate,
+-          sourceCalendarColor: calendarColor,
+-          sourceCalendarName: calendarName,
+-          uid: event.instanceId,
++        if (event.status == EventStatus.canceled) continue;
++        final appEvent = _asLocalEvent(
++          event,
++          color: calendarColor,
++          calendarName: calendarName,
+         );
+ 
+         await _markEventImported(event.instanceId, appEvent.id);
+@@ -1027,6 +1023,29 @@ class CalendarSyncService {
+     return result;
+   }
+ 
++  app_event.Event _asLocalEvent(
++    Event event, {
++    int? color,
++    String? calendarName,
++  }) {
++    final start = event.startDate;
++    final end = event.endDate;
++    final inclusiveEnd = end.isAfter(start) ? addLocalDays(end, -1) : start;
++    return app_event.Event(
++      text: event.title,
++      notes: event.description,
++      startDateTime: event.isAllDay
++          ? DateTime.utc(start.year, start.month, start.day)
++          : encodeTimedEventStart(start, end),
++      endDateTime: event.isAllDay
++          ? DateTime.utc(inclusiveEnd.year, inclusiveEnd.month, inclusiveEnd.day)
++          : end,
++      sourceCalendarColor: color,
++      sourceCalendarName: calendarName,
++      uid: event.instanceId,
++    );
++  }
++
+   /// Format event title for an app Event
+   String _formatAppEventTitle(app_event.Event event) {
+     String title = event.text;
+diff --git a/lib/utils/local_event_dates.dart b/lib/utils/local_event_dates.dart
+new file mode 100644
+index 0000000000000000000000000000000000000000..17f57c04160efae80628aac46ff39135e32b1337
+--- /dev/null
++++ b/lib/utils/local_event_dates.dart
+@@ -0,0 +1,297 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++
++import '../models/event.dart';
++
++/// Calendar keys are floating Y/M/D values (including TableCalendar's UTC keys).
++/// Convert instants to device-local time before using them as keys.
++DateTime localDate(DateTime date) => DateTime(date.year, date.month, date.day);
++
++DateTime addLocalDays(DateTime date, int days) =>
++    DateTime(date.year, date.month, date.day + days);
++
++// Calendar-day distance without treating every local day as a 24-hour duration.
++int _daysBetween(DateTime a, DateTime b) => DateTime.utc(
++  b.year,
++  b.month,
++  b.day,
++).difference(DateTime.utc(a.year, a.month, a.day)).inDays;
++
++/// Re-read the current device zone even when a DateTime cached its local fields
++/// before Android changed the zone. All-day dates are not timed instants.
++DateTime eventLocalTime(DateTime instant) =>
++    DateTime.fromMicrosecondsSinceEpoch(instant.microsecondsSinceEpoch);
++
++/// Mark a timed record whose wall times would otherwise look like all-day.
++/// The end remains local; the UTC start represents the same instant.
++DateTime encodeTimedEventStart(DateTime start, DateTime end) =>
++    start == localDate(start) && end == localDate(end) ? start.toUtc() : start;
++
++DateTime eventLocalStart(Event event) => event.isAllDay
++    ? localDate(event.startDateTime)
++    : eventLocalTime(event.startDateTime);
++
++DateTime eventLocalEnd(Event event) {
++  if (!event.isAllDay) return eventLocalTime(event.endDateTime);
++  final end = localDate(event.endDateTime);
++  // Legacy device imports stored the platform's *exclusive* end unchanged.
++  // Newly normalized imports use UTC civil dates with an inclusive end.
++  final legacyImport =
++      !event.endDateTime.isUtc &&
++      event.uid.isNotEmpty &&
++      (event.sourceCalendarName != null || event.sourceCalendarColor != null);
++  return legacyImport && end.isAfter(eventLocalStart(event))
++      ? addLocalDays(end, -1)
++      : end;
++}
++
++bool eventHasExplicitEnd(Event event) =>
++    event.isAllDay || event.endDateTime.isAfter(event.startDateTime);
++
++/// End of the final date for an all-day record; timed records use an exclusive
++/// end instant. A zero-length timed record is a point with no explicit end.
++DateTime eventEndExclusive(Event event) => event.isAllDay
++    ? addLocalDays(eventLocalEnd(event), 1)
++    : eventLocalTime(event.endDateTime);
++
++String? eventStatusLabel(Event event, DateTime now) {
++  if (event.isAllDay || !eventHasExplicitEnd(event)) return null;
++  if (!now.isBefore(event.endDateTime)) return '已结束';
++  if (!now.isBefore(event.startDateTime)) return '进行中';
++  return null;
++}
++
++bool _overlaps(Event event, DateTime from, DateTime until) {
++  if (event.isDeleted) return false;
++  final start = eventLocalStart(event);
++  if (!start.isBefore(until)) return false;
++  final end = eventEndExclusive(event);
++  // No explicit end: only the start instant participates in date matching.
++  if (!end.isAfter(start)) return !start.isBefore(from);
++  return end.isAfter(from);
++}
++
++/// Membership for a single persisted/materialized occurrence (no projection).
++bool eventOccurrenceOnLocalDate(Event event, DateTime date) =>
++    _overlaps(event, localDate(date), addLocalDays(date, 1));
++
++/// Find the persisted record to edit, not the date-shifted display occurrence.
++Event eventSeriesSource(Iterable<Event> source, Event occurrence) {
++  for (final event in source) {
++    if (event.id == occurrence.id) return event;
++  }
++  return occurrence;
++}
++
++int compareLocalEvents(Event a, Event b) {
++  if (a.isAllDay != b.isAllDay) return a.isAllDay ? -1 : 1;
++  final start = eventLocalStart(a).compareTo(eventLocalStart(b));
++  return start == 0 ? a.id.compareTo(b.id) : start;
++}
++
++List<Event> eventsForLocalDate(Iterable<Event> events, DateTime date) =>
++    eventsForLocalDateRange(events, date, 1);
++
++/// Projects only the occurrences overlapping this civil-date range. A single
++/// occurrence spanning several dates is emitted once for the entire range.
++/// A linked stored child overrides the parent on that child's start date.
++List<Event> eventsForLocalDateRange(
++  Iterable<Event> events,
++  DateTime firstDate,
++  int days,
++) {
++  if (days <= 0) return [];
++  final from = localDate(firstDate);
++  final until = addLocalDays(from, days);
++  final overrides = <String, Set<DateTime>>{};
++  for (final event in events) {
++    final parentId = event.parentRecurringEventId;
++    if (parentId != null) {
++      (overrides[parentId] ??= {}).add(localDate(eventLocalStart(event)));
++    }
++  }
++
++  final result = <Event>[];
++  for (final event in events) {
++    if (event.isDeleted) continue;
++    if (_overlaps(event, from, until)) result.add(event);
++    // Linked children are occurrences, not independent recurring templates.
++    if (!event.isRecurring || event.parentRecurringEventId != null) continue;
++
++    final start = eventLocalStart(event);
++    final startDate = localDate(start);
++    final end = eventLocalEnd(event);
++    final dateSpan = _daysBetween(startDate, end);
++    final lookBack = dateSpan < 0 ? 0 : dateSpan;
++    final minOffset = _daysBetween(startDate, from) - lookBack;
++    final repeatEnd = event.repeatEndDate;
++    final endDate = repeatEnd == null ? null : localDate(repeatEnd);
++    // This is a date picker value (inclusive), not an instant cutoff at 00:00.
++    final lastOffset = _daysBetween(startDate, until);
++    final interval = event.repeatInterval ?? 1;
++    if (interval < 1) continue;
++
++    for (
++      var offset = minOffset > 1 ? minOffset : 1;
++      offset < lastOffset;
++      offset++
++    ) {
++      final date = addLocalDays(startDate, offset);
++      if (endDate != null && date.isAfter(endDate)) break;
++      if (overrides[event.id]?.contains(date) ?? false) continue;
++      if (!_repeatsOn(event, startDate, date, offset, interval)) continue;
++      final occurrence = _projectOccurrence(event, start, end, date, dateSpan);
++      if (_overlaps(occurrence, from, until)) result.add(occurrence);
++    }
++  }
++  return result..sort(compareLocalEvents);
++}
++
++/// The next occurrence for legacy completion/reminder materialization.
++/// [series] anchors the recurrence so month-end clamping never drifts.
++Event? nextLocalEventOccurrence(Event series, Event after) {
++  if (!series.isRecurring || series.isDeleted) return null;
++  final interval = series.repeatInterval ?? 1;
++  if (interval < 1) return null;
++  final start = eventLocalStart(series);
++  final startDate = localDate(start);
++  final end = eventLocalEnd(series);
++  final dateSpan = _daysBetween(startDate, end);
++  final previous = localDate(eventLocalStart(after));
++  final repeatEnd = series.repeatEndDate;
++  DateTime? candidate;
++  switch (series.repeatType) {
++    case 'daily':
++    case 'weekly':
++    case 'custom':
++      final weekdays = series.repeatDays;
++      final selectedDays =
++          series.repeatType != 'daily' &&
++          weekdays != null &&
++          weekdays.isNotEmpty;
++      final offset = _daysBetween(startDate, previous);
++      final scale = series.repeatType == 'weekly' ? 7 : 1;
++      if (!selectedDays) {
++        final period = interval * scale;
++        candidate = addLocalDays(startDate, (offset ~/ period + 1) * period);
++      } else {
++        final week = (offset + startDate.weekday - 1) ~/ 7;
++        final active = week % interval == 0
++            ? week
++            : (week ~/ interval + 1) * interval;
++        final sorted = weekdays.where((day) => day >= 1 && day <= 7).toList()
++          ..sort();
++        if (sorted.isEmpty) return null;
++        for (final day in sorted) {
++          final date = addLocalDays(
++            startDate,
++            active * 7 + day - startDate.weekday,
++          );
++          if (date.isAfter(previous)) {
++            candidate = date;
++            break;
++          }
++        }
++        candidate ??= addLocalDays(
++          startDate,
++          (active + interval) * 7 + sorted.first - startDate.weekday,
++        );
++      }
++    case 'monthly':
++    case 'yearly':
++      final period = series.repeatType == 'yearly' ? interval * 12 : interval;
++      final offset =
++          (previous.year - startDate.year) * 12 +
++          previous.month -
++          startDate.month;
++      DateTime dateInMonth(int months) {
++        final last = DateTime(startDate.year, startDate.month + months + 1, 0);
++        return DateTime(
++          last.year,
++          last.month,
++          startDate.day <= last.day ? startDate.day : last.day,
++        );
++      }
++      final months = offset ~/ period * period;
++      candidate = dateInMonth(months);
++      if (!candidate.isAfter(previous)) {
++        candidate = dateInMonth(months + period);
++      }
++    default:
++      return null;
++  }
++  if (repeatEnd != null && candidate.isAfter(localDate(repeatEnd))) return null;
++  return _projectOccurrence(series, start, end, candidate, dateSpan);
++}
++
++Event _projectOccurrence(
++  Event event,
++  DateTime start,
++  DateTime end,
++  DateTime date,
++  int dateSpan,
++) {
++  final shiftedStart = _shiftToDate(start, date);
++  final shiftedEnd = _shiftToDate(end, addLocalDays(date, dateSpan));
++  return event.copyWith(
++    startDateTime: event.isAllDay
++        ? DateTime.utc(date.year, date.month, date.day)
++        : encodeTimedEventStart(shiftedStart, shiftedEnd),
++    endDateTime: event.isAllDay
++        ? DateTime.utc(shiftedEnd.year, shiftedEnd.month, shiftedEnd.day)
++        : shiftedEnd,
++    isCompleted: false,
++    clearCompletedAt: true,
++  );
++}
++
++DateTime _shiftToDate(DateTime time, DateTime date) => DateTime(
++  date.year,
++  date.month,
++  date.day,
++  time.hour,
++  time.minute,
++  time.second,
++  time.millisecond,
++  time.microsecond,
++);
++
++bool _repeatsOn(
++  Event event,
++  DateTime start,
++  DateTime date,
++  int offset,
++  int interval,
++) {
++  final weekdays = event.repeatDays;
++  switch (event.repeatType) {
++    case 'daily':
++      return offset % interval == 0;
++    case 'weekly':
++    case 'custom':
++      if (weekdays != null && weekdays.isNotEmpty) {
++        final week = (offset + start.weekday - 1) ~/ 7;
++        return week % interval == 0 && weekdays.contains(date.weekday);
++      }
++      return offset %
++              (event.repeatType == 'weekly' ? 7 * interval : interval) ==
++          0;
++    case 'monthly':
++      final months = (date.year - start.year) * 12 + date.month - start.month;
++      return months > 0 &&
++          months % interval == 0 &&
++          _matchesMonthDay(start, date);
++    case 'yearly':
++      final years = date.year - start.year;
++      return years > 0 &&
++          years % interval == 0 &&
++          date.month == start.month &&
++          _matchesMonthDay(start, date);
++    default:
++      return false;
++  }
++}
++
++bool _matchesMonthDay(DateTime start, DateTime date) {
++  final lastDay = DateTime(date.year, date.month + 1, 0).day;
++  return date.day == (start.day <= lastDay ? start.day : lastDay);
++}
+diff --git a/lib/widgets/calendar_view.dart b/lib/widgets/calendar_view.dart
+index a4aadc8eea84fd33d3472fb8c96e47276ace3e09..fdf67aebc313ac904a2e204ff18278c48791caf7 100644
+--- a/lib/widgets/calendar_view.dart
++++ b/lib/widgets/calendar_view.dart
+@@ -31,6 +31,8 @@ import '../providers/holiday_providers.dart';
+ import '../services/folder_provider.dart';
+ import '../utils/week_start_utils.dart';
+ import '../utils/date_formatters.dart';
++import '../utils/local_event_dates.dart';
++import '../providers/local_date_providers.dart';
+ import 'hybrid_todo_item.dart';
+ import '../theme/spacing_tokens.dart';
+ import '../widgets/common/common.dart';
+@@ -839,30 +841,6 @@ class _CalendarViewState extends ConsumerState<CalendarView> {
+       }
+     }
+ 
+-    // Add events - multi-day events appear on all days they span
+-    for (final event in widget.events) {
+-      if (event.isDeleted) continue;
+-      final startDate = DateTime(
+-        event.startDateTime.year,
+-        event.startDateTime.month,
+-        event.startDateTime.day,
+-      );
+-      final endDate = DateTime(
+-        event.endDateTime.year,
+-        event.endDateTime.month,
+-        event.endDateTime.day,
+-      );
+-
+-      for (
+-        DateTime date = startDate;
+-        !date.isAfter(endDate);
+-        date = date.add(const Duration(days: 1))
+-      ) {
+-        itemMap[date] = itemMap[date] ?? [];
+-        itemMap[date]!.add(event);
+-      }
+-    }
+-
+     return itemMap;
+   }
+ 
+@@ -870,6 +848,7 @@ class _CalendarViewState extends ConsumerState<CalendarView> {
+   Widget build(BuildContext context) {
+     final theme = Theme.of(context);
+     final colorScheme = theme.colorScheme;
++    final now = ref.watch(localNowProvider);
+     final selectedDayTasks = _selectedDay != null
+         ? _getTasksForDay(_selectedDay!)
+         : <Todo>[];
+@@ -916,6 +895,7 @@ class _CalendarViewState extends ConsumerState<CalendarView> {
+                       return _buildDayTimetable(context, colorScheme);
+                     }
+ 
++                    final itemsByDay = _getItemsGroupedByDay();
+                     return TableCalendar<Object>(locale: 'zh_CN', availableCalendarFormats: const {CalendarFormat.month:'月',CalendarFormat.twoWeeks:'双周',CalendarFormat.week:'周'},
+                       key: ValueKey(
+                         'calendar_${_focusedDay.month}_${_focusedDay.year}',
+@@ -923,6 +903,7 @@ class _CalendarViewState extends ConsumerState<CalendarView> {
+                       firstDay: DateTime.utc(2020, 1, 1),
+                       lastDay: DateTime.utc(2030, 12, 31),
+                       focusedDay: _focusedDay,
++                      currentDay: now,
+                       selectedDayPredicate: (day) =>
+                           isSameDay(_selectedDay, day),
+                       calendarFormat: _calendarFormat,
+@@ -955,13 +936,10 @@ class _CalendarViewState extends ConsumerState<CalendarView> {
+                           ),
+                         );
+                       },
+-                      eventLoader: (day) =>
+-                          _getItemsGroupedByDay()[DateTime(
+-                            day.year,
+-                            day.month,
+-                            day.day,
+-                          )] ??
+-                          [],
++                      eventLoader: (day) => [
++                        ...?itemsByDay[localDate(day)],
++                        ..._getEventsForDay(day),
++                      ],
+ 
+                       // Material Design 3 Styling
+                       headerStyle: HeaderStyle(titleTextFormatter: (day, locale) => DateFormat('yyyy年M月','zh_CN').format(day),
+@@ -1447,12 +1425,8 @@ class _CalendarViewState extends ConsumerState<CalendarView> {
+   }
+ 
+   /// Get events for a specific day
+-  List<app_event.Event> _getEventsForDay(DateTime day) {
+-    return widget.events.where((event) {
+-      if (event.isDeleted) return false;
+-      return event.occursOn(day);
+-    }).toList()..sort((a, b) => a.startDateTime.compareTo(b.startDateTime));
+-  }
++  List<app_event.Event> _getEventsForDay(DateTime day) =>
++      eventsForLocalDate(widget.events, day);
+ 
+   Widget _buildEventItem(
+     BuildContext context,
+@@ -1470,12 +1444,12 @@ class _CalendarViewState extends ConsumerState<CalendarView> {
+       timeText = '全天';
+     } else {
+       timeText = DateFormatters.formatTime(
+-        event.startDateTime,
++        eventLocalStart(event),
+         use24Hour: use24Hour,
+       );
+-      if (!event.isAllDay) {
++      if (eventHasExplicitEnd(event)) {
+         timeText +=
+-            ' – ${DateFormatters.formatTime(event.endDateTime, use24Hour: use24Hour)}';
++            ' – ${DateFormatters.formatTime(eventLocalEnd(event), use24Hour: use24Hour)}';
+       }
+     }
+ 
+@@ -1588,7 +1562,7 @@ class _CalendarViewState extends ConsumerState<CalendarView> {
+     Navigator.of(context).push(
+       MaterialPageRoute(
+         builder: (context) => EventEditorScreen(
+-          event: event,
++          event: eventSeriesSource(widget.events, event),
+           onSave: (updatedEvent) {
+             ref.read(eventControllerProvider.notifier).update(updatedEvent);
+           },
+diff --git a/lib/widgets/expanded_agenda_pane.dart b/lib/widgets/expanded_agenda_pane.dart
+new file mode 100644
+index 0000000000000000000000000000000000000000..2c9405ccadd905c10e057b3908faa8f441712ed8
+--- /dev/null
++++ b/lib/widgets/expanded_agenda_pane.dart
+@@ -0,0 +1,808 @@
++import 'package:flutter/material.dart';
++import 'package:flutter_riverpod/flutter_riverpod.dart';
++
++import '../controllers/event_controller.dart';
++import '../controllers/task_controller.dart';
++import '../models/event.dart';
++import '../models/todo.dart';
++import '../providers/app_providers.dart';
++import '../screens/event_editor_screen.dart';
++import '../screens/task_editor_screen.dart';
++import '../services/folder_provider.dart';
++import '../utils/local_event_dates.dart';
++import 'hybrid_todo_item.dart';
++
++enum ExpandedAgendaView { all, nextSevenDays, overdue, anytime, completed }
++
++extension ExpandedAgendaViewTitle on ExpandedAgendaView {
++  String get title => switch (this) {
++    ExpandedAgendaView.all => '全部任务',
++    ExpandedAgendaView.nextSevenDays => '最近七天',
++    ExpandedAgendaView.overdue => '已逾期',
++    ExpandedAgendaView.anytime => '随时可做',
++    ExpandedAgendaView.completed => '已完成',
++  };
++}
++
++class ExpandedAgendaDay {
++  ExpandedAgendaDay._(this.date, this.todos, this.events);
++
++  final DateTime date;
++  final List<Todo> todos;
++  final List<Event> events;
++
++  int get completedCount => todos.where((todo) => todo.isCompleted).length;
++  bool get _isEmpty => todos.isEmpty && events.isEmpty;
++}
++
++/// Shared buckets for both the list and the shortcut counts. Inputs are the
++/// raw event records and the caller's already-filtered/sorted entries.
++class ExpandedAgendaData {
++  ExpandedAgendaData({
++    required DateTime now,
++    required List<Todo> todos,
++    required List<Event> events,
++  }) : _now = now.toLocal(),
++       _todos = List.unmodifiable(todos.where((todo) => !todo.isDeleted)),
++       _events = List.unmodifiable(events.where((event) => !event.isDeleted));
++
++  final DateTime _now;
++  final List<Todo> _todos;
++  final List<Event> _events;
++  final _days = <DateTime, ExpandedAgendaDay>{};
++  late final DateTime _today = localDate(_now);
++
++  ExpandedAgendaDay day(DateTime date) => _days.putIfAbsent(
++    localDate(date),
++    () => ExpandedAgendaDay._(
++      localDate(date),
++      List.unmodifiable(_todos.where((todo) => todo.activeOn(date))),
++      List.unmodifiable(eventsForLocalDate(_events, date)),
++    ),
++  );
++
++  late final List<Todo> overdue = List.unmodifiable(
++    _todos.where((todo) => todo.isOverdueAt(_now)),
++  );
++  late final List<Todo> anytime = List.unmodifiable(
++    _todos.where((todo) => todo.dueDate == null && !todo.isCompleted),
++  );
++  late final List<Todo> completed = List.unmodifiable(
++    _todos.where((todo) => todo.isCompleted),
++  );
++  late final List<ExpandedAgendaDay> nextSevenDays = List.unmodifiable(
++    [
++      for (var i = 0; i < 7; i++) day(addLocalDays(_today, i)),
++    ].where((group) => !group._isEmpty),
++  );
++
++  // Preserve the mixed list's buckets: today's/older dated todos, then
++  // no-date/future todos. Scheduled events are separate; historical events
++  // remain accessible through the calendar, not the mixed shortcut.
++  late final List<Todo> _allTodayTodos = _todos.where((todo) {
++    final due = todo.dueDate;
++    return due != null && !localDate(due).isAfter(_today);
++  }).toList();
++  late final List<Todo> _allAnytimeTodos = [
++    ..._todos.where((todo) => todo.dueDate == null),
++    ..._todos.where((todo) {
++      final due = todo.dueDate;
++      return due != null && localDate(due).isAfter(_today);
++    }),
++  ];
++  late final List<Event> _allTodayEvents = day(_today).events;
++  late final List<Event> _allScheduledEvents = _scheduledEvents();
++
++  List<Event> _scheduledEvents() {
++    final seen = _allTodayEvents.map((event) => event.id).toSet();
++    final upcoming = <Event>[
++      for (final day in nextSevenDays)
++        for (final event in day.events)
++          if (seen.add(event.id)) event,
++      // Also retain every future record, beyond the next seven days.
++      for (final source in _events)
++        if (_eventStartDay(source).isAfter(_today) && seen.add(source.id))
++          source,
++    ];
++    return upcoming..sort(compareLocalEvents);
++  }
++
++  int count(ExpandedAgendaView view) => switch (view) {
++    ExpandedAgendaView.all =>
++      _allTodayTodos.length +
++          _allAnytimeTodos.length +
++          _allTodayEvents.length +
++          _allScheduledEvents.length,
++    ExpandedAgendaView.nextSevenDays => nextSevenDays.fold(
++      0,
++      (sum, group) => sum + group.todos.length + group.events.length,
++    ),
++    ExpandedAgendaView.overdue => overdue.length,
++    ExpandedAgendaView.anytime => anytime.length,
++    ExpandedAgendaView.completed => completed.length,
++  };
++}
++
++DateTime _eventStartDay(Event event) => localDate(eventLocalStart(event));
++
++class ExpandedAgendaPane extends ConsumerStatefulWidget {
++  const ExpandedAgendaPane({
++    super.key,
++    required this.selectedDate,
++    required this.now,
++    required this.view,
++    required this.todos,
++    required this.events,
++    required this.onOverdue,
++    required this.onMore,
++    required this.onCreateTodo,
++    required this.onCreateEvent,
++    this.progressData,
++    this.filtersActive = false,
++    this.onClearFilters,
++    this.isLoading = false,
++    this.hasError = false,
++  });
++
++  final DateTime selectedDate;
++  final DateTime now;
++  final ExpandedAgendaView? view;
++  final List<Todo> todos;
++  final List<Event> events;
++  final VoidCallback onOverdue;
++  final VoidCallback onMore;
++  final ValueChanged<DateTime?> onCreateTodo;
++  final ValueChanged<DateTime?> onCreateEvent;
++  final ExpandedAgendaData? progressData;
++  final bool filtersActive;
++  final VoidCallback? onClearFilters;
++  final bool isLoading;
++  final bool hasError;
++
++  @override
++  ConsumerState<ExpandedAgendaPane> createState() => _ExpandedAgendaPaneState();
++}
++
++class _ExpandedAgendaPaneState extends ConsumerState<ExpandedAgendaPane> {
++  bool _completedOpen = false;
++  bool _taskMutation = false;
++  final _rowKeys = <String, int>{};
++
++  String _dateTitle(DateTime d) =>
++      '${d.month}月${d.day}日 · 星期${'一二三四五六日'[d.weekday - 1]}';
++
++  @override
++  void didUpdateWidget(covariant ExpandedAgendaPane oldWidget) {
++    super.didUpdateWidget(oldWidget);
++    if (localDate(oldWidget.selectedDate) != localDate(widget.selectedDate) ||
++        oldWidget.view != widget.view) {
++      _completedOpen = false;
++    }
++  }
++
++  @override
++  Widget build(BuildContext context) {
++    final data = ExpandedAgendaData(
++      now: widget.now,
++      todos: widget.todos,
++      events: widget.events,
++    );
++    final view = widget.view;
++    final date = localDate(widget.selectedDate);
++    final progress = view == null
++        ? (widget.progressData ?? data).day(date)
++        : null;
++    final theme = Theme.of(context);
++    final colors = theme.colorScheme;
++
++    return Card(
++      margin: EdgeInsets.zero,
++      elevation: 0,
++      color: colors.surfaceContainerLow,
++      clipBehavior: Clip.antiAlias,
++      child: Column(
++        crossAxisAlignment: CrossAxisAlignment.stretch,
++        children: [
++          Padding(
++            padding: const EdgeInsetsDirectional.fromSTEB(16, 8, 8, 8),
++            child: Row(
++              children: [
++                Expanded(
++                  child: Column(
++                    crossAxisAlignment: CrossAxisAlignment.start,
++                    children: [
++                      Wrap(
++                        spacing: 8,
++                        runSpacing: 4,
++                        crossAxisAlignment: WrapCrossAlignment.center,
++                        children: [
++                          Text(
++                            view?.title ?? _dateTitle(date),
++                            style: theme.textTheme.titleLarge?.copyWith(
++                              fontWeight: FontWeight.w600,
++                            ),
++                            maxLines: 2,
++                            overflow: TextOverflow.ellipsis,
++                          ),
++                          if (view == null && date == data._today)
++                            DecoratedBox(
++                              decoration: BoxDecoration(
++                                color: colors.primaryContainer,
++                                borderRadius: BorderRadius.circular(24),
++                              ),
++                              child: Padding(
++                                padding: const EdgeInsets.symmetric(
++                                  horizontal: 8,
++                                  vertical: 2,
++                                ),
++                                child: Text(
++                                  '今天',
++                                  style: theme.textTheme.labelSmall?.copyWith(
++                                    color: colors.onPrimaryContainer,
++                                  ),
++                                ),
++                              ),
++                            ),
++                        ],
++                      ),
++                      if (progress != null)
++                        Wrap(
++                          spacing: 10,
++                          crossAxisAlignment: WrapCrossAlignment.center,
++                          children: [
++                            Text(
++                              '待办完成 ${progress.completedCount}/${progress.todos.length}',
++                              style: theme.textTheme.bodySmall?.copyWith(
++                                color: colors.onSurfaceVariant,
++                              ),
++                            ),
++                            if (progress.todos.isNotEmpty)
++                              SizedBox(
++                                width: 52,
++                                child: LinearProgressIndicator(
++                                  value:
++                                      progress.completedCount /
++                                      progress.todos.length,
++                                  borderRadius: BorderRadius.circular(4),
++                                ),
++                              ),
++                          ],
++                        ),
++                    ],
++                  ),
++                ),
++                IconButton(
++                  tooltip: '更多筛选与排序',
++                  icon: const Icon(Icons.more_horiz),
++                  onPressed: widget.onMore,
++                ),
++              ],
++            ),
++          ),
++          const Divider(height: 1),
++          Expanded(
++            child: ListView(
++              key: ValueKey(view ?? date),
++              primary: false,
++              padding: const EdgeInsets.fromLTRB(8, 6, 8, 12),
++              children: [
++                if (widget.filtersActive)
++                  Container(
++                    margin: const EdgeInsets.symmetric(
++                      horizontal: 8,
++                      vertical: 4,
++                    ),
++                    decoration: BoxDecoration(
++                      color: colors.surfaceContainerHigh,
++                      borderRadius: BorderRadius.circular(12),
++                    ),
++                    child: _notice(
++                      '筛选已启用',
++                      icon: Icons.filter_list,
++                      action: widget.onClearFilters,
++                      actionLabel: '清除筛选',
++                    ),
++                  ),
++                if (widget.hasError)
++                  _notice('无法读取日程', icon: Icons.error_outline)
++                else if (widget.isLoading) ...[
++                  const LinearProgressIndicator(),
++                  _notice('正在读取日程…'),
++                ],
++                ...switch (view) {
++                  null => _singleDay(data, date),
++                  ExpandedAgendaView.all => _all(data),
++                  ExpandedAgendaView.nextSevenDays => _nextSeven(data),
++                  ExpandedAgendaView.overdue => _todoShortcut(data.overdue),
++                  ExpandedAgendaView.anytime => _todoShortcut(
++                    data.anytime,
++                    onCreate: () => widget.onCreateTodo(null),
++                  ),
++                  ExpandedAgendaView.completed => _todoShortcut(data.completed),
++                },
++              ],
++            ),
++          ),
++        ],
++      ),
++    );
++  }
++
++  Widget _notice(
++    String text, {
++    IconData? icon,
++    VoidCallback? action,
++    String? actionLabel,
++  }) => Padding(
++    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
++    child: Wrap(
++      spacing: 8,
++      crossAxisAlignment: WrapCrossAlignment.center,
++      children: [
++        if (icon != null) Icon(icon, size: 18),
++        Text(text),
++        if (action != null)
++          TextButton(onPressed: action, child: Text(actionLabel!)),
++      ],
++    ),
++  );
++
++  Widget _section(String caption, {VoidCallback? onCreate}) {
++    final theme = Theme.of(context);
++    final icon = switch (caption) {
++      '日程安排' || '已安排' => Icons.event_outlined,
++      '待办事项' => Icons.checklist,
++      '随时可做' => Icons.inbox_outlined,
++      _ => null,
++    };
++    return Padding(
++      padding: const EdgeInsetsDirectional.fromSTEB(8, 4, 8, 2),
++      child: Row(
++        children: [
++          if (icon != null) ...[
++            Icon(icon, size: 18, color: theme.colorScheme.primary),
++            const SizedBox(width: 8),
++          ],
++          Expanded(child: Text(caption, style: theme.textTheme.titleSmall)),
++          if (onCreate != null)
++            IconButton.filledTonal(
++              onPressed: onCreate,
++              tooltip: '新增$caption',
++              icon: const Icon(Icons.add, size: 21),
++            ),
++        ],
++      ),
++    );
++  }
++
++  Widget _emptyCreate(String caption, VoidCallback action) => Padding(
++    padding: const EdgeInsets.fromLTRB(8, 0, 8, 6),
++    child: Material(
++      color: Theme.of(context).colorScheme.surfaceContainer,
++      borderRadius: BorderRadius.circular(12),
++      clipBehavior: Clip.antiAlias,
++      child: InkWell(
++        onTap: action,
++        child: Padding(
++          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
++          child: Text(caption, style: Theme.of(context).textTheme.bodySmall),
++        ),
++      ),
++    ),
++  );
++
++  bool get _eventsReady => !widget.isLoading && !widget.hasError;
++
++  List<Widget> _singleDay(ExpandedAgendaData data, DateTime date) {
++    final day = data.day(date);
++    final today = date == data._today;
++    final incomplete = day.todos.where((todo) => !todo.isCompleted).toList();
++    final done = day.todos.where((todo) => todo.isCompleted).toList();
++    void createEvent() => widget.onCreateEvent(date);
++    void createTodo() => widget.onCreateTodo(date);
++    void createAnytime() => widget.onCreateTodo(null);
++
++    return [
++      if (today && data.overdue.isNotEmpty)
++        Padding(
++          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
++          child: FilledButton.tonalIcon(
++            onPressed: widget.onOverdue,
++            style: FilledButton.styleFrom(
++              backgroundColor: Theme.of(context).colorScheme.errorContainer,
++              foregroundColor: Theme.of(context).colorScheme.onErrorContainer,
++              alignment: AlignmentDirectional.centerStart,
++            ),
++            icon: const Icon(Icons.error_outline, size: 18),
++            label: Text('${data.overdue.length} 项待办已逾期 · 查看'),
++          ),
++        ),
++      _section('日程安排', onCreate: createEvent),
++      ...day.events.map((event) => _eventRow(event, date)),
++      if (day.events.isEmpty && _eventsReady)
++        _emptyCreate('暂无日程，点此新增', createEvent),
++      _section('待办事项', onCreate: createTodo),
++      ...incomplete.map(_todoRow),
++      if (incomplete.isEmpty && (today || done.isEmpty))
++        _emptyCreate('暂无待办，点此新增', createTodo),
++      if (today) ...[
++        _section('随时可做', onCreate: createAnytime),
++        ...data.anytime.map(_todoRow),
++        if (data.anytime.isEmpty) _emptyCreate('新增无截止日期待办', createAnytime),
++        if (done.isNotEmpty)
++          Padding(
++            padding: const EdgeInsets.symmetric(horizontal: 8),
++            child: TextButton(
++              onPressed: () => setState(() => _completedOpen = !_completedOpen),
++              child: Row(
++                children: [
++                  Expanded(child: Text('已完成（${done.length}）')),
++                  Icon(_completedOpen ? Icons.expand_less : Icons.expand_more),
++                ],
++              ),
++            ),
++          ),
++        if (_completedOpen) ...done.map(_todoRow),
++      ] else
++        ...done.map(_todoRow),
++    ];
++  }
++
++  List<Widget> _multiDayCreateActions() => [
++    Padding(
++      padding: const EdgeInsets.symmetric(horizontal: 8),
++      child: Wrap(
++        spacing: 8,
++        children: [
++          TextButton(
++            onPressed: () => widget.onCreateEvent(null),
++            child: const Text('日程安排 ＋'),
++          ),
++          TextButton(
++            onPressed: () => widget.onCreateTodo(null),
++            child: const Text('待办事项 ＋'),
++          ),
++        ],
++      ),
++    ),
++  ];
++
++  List<Widget> _all(ExpandedAgendaData data) {
++    final tomorrow = addLocalDays(data._today, 1);
++    final weekEnd = addLocalDays(data._today, 7 - data._today.weekday);
++    final tomorrowEvents = <Event>[];
++    final thisWeekEvents = <Event>[];
++    final laterEvents = <Event>[];
++    for (final event in data._allScheduledEvents) {
++      final date = _eventStartDay(event);
++      if (date == tomorrow) {
++        tomorrowEvents.add(event);
++      } else if (!date.isAfter(weekEnd)) {
++        thisWeekEvents.add(event);
++      } else {
++        laterEvents.add(event);
++      }
++    }
++    return [
++      ..._multiDayCreateActions(),
++      if (data._allTodayTodos.isNotEmpty ||
++          data._allTodayEvents.isNotEmpty) ...[
++        _section('今天'),
++        ...data._allTodayEvents.map((event) => _eventRow(event, data._today)),
++        ...data._allTodayTodos.map(_todoRow),
++      ],
++      if (data._allAnytimeTodos.isNotEmpty) ...[
++        _section('随时可做'),
++        ...data._allAnytimeTodos.map(_todoRow),
++      ],
++      if (data._allScheduledEvents.isNotEmpty) ...[
++        _section('已安排'),
++        for (final (title, events) in [
++          ('明天', tomorrowEvents),
++          ('本周', thisWeekEvents),
++          ('稍后', laterEvents),
++        ])
++          if (events.isNotEmpty) ...[
++            _notice(title),
++            ...events.map((event) => _eventRow(event, null)),
++          ],
++      ],
++      if (_eventsReady && data.count(ExpandedAgendaView.all) == 0)
++        _notice('没有符合条件的任务或日程'),
++    ];
++  }
++
++  List<Widget> _nextSeven(ExpandedAgendaData data) => [
++    ..._multiDayCreateActions(),
++    for (final group in data.nextSevenDays) ...[
++      _section(_dateTitle(group.date)),
++      ...group.events.map((event) => _eventRow(event, group.date)),
++      ...group.todos.map((todo) => _todoRow(todo, group.date)),
++    ],
++    if (_eventsReady && data.nextSevenDays.isEmpty) _notice('这七天没有任务或日程'),
++  ];
++
++  List<Widget> _todoShortcut(List<Todo> todos, {VoidCallback? onCreate}) => [
++    if (onCreate != null) _section('待办事项', onCreate: onCreate),
++    ...todos.map(_todoRow),
++    if (todos.isEmpty)
++      if (onCreate != null)
++        _emptyCreate('新增无截止日期待办', onCreate)
++      else
++        _notice('没有符合条件的待办'),
++  ];
++
++  Widget _todoRow(Todo todo, [DateTime? groupDate]) => HybridTodoItem(
++    key: ValueKey((groupDate, todo.id, _rowKeys[todo.id] ?? 0)),
++    todo: todo,
++    overviewPreview: true,
++    onToggle: () => _toggleTodo(todo.id),
++    onEdit: () => _editTodo(todo),
++    onDelete: () {
++      // HybridTodoItem confirms a delete swipe synchronously, whereas the
++      // actual deletion here requires confirmation and can fail. Reset its
++      // Dismissible immediately so cancel/failure leaves a usable row.
++      setState(
++        () => _rowKeys.update(todo.id, (value) => value + 1, ifAbsent: () => 1),
++      );
++      _confirmDelete(todo.text, todoId: todo.id);
++    },
++    onSelectToggle: () => _confirmDelete(todo.text, todoId: todo.id),
++  );
++
++  Widget _eventRow(Event occurrence, DateTime? groupDate) {
++    final theme = Theme.of(context);
++    final cs = theme.colorScheme;
++    final prefs = ref.watch(preferencesStateProvider);
++    final folderId = occurrence.folderId;
++    final folder = folderId == null
++        ? null
++        : ref.watch(folderByIdProvider(folderId));
++    final tint =
++        occurrence.color ?? folder?.color ?? occurrence.sourceCalendarColor;
++    final accent = tint == null ? cs.tertiary : Color(tint);
++    final status = eventStatusLabel(occurrence, widget.now);
++    final source = eventSeriesSource(widget.events, occurrence);
++    final past = status == '已结束';
++    return Card(
++      margin: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
++      elevation: 0,
++      color: Color.alphaBlend(
++        accent.withValues(
++          alpha: theme.brightness == Brightness.dark ? 0.24 : 0.12,
++        ),
++        cs.surfaceContainerLow,
++      ),
++      clipBehavior: Clip.antiAlias,
++      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
++      child: InkWell(
++        onTap: () => _editEvent(source),
++        onLongPress: () => _confirmDelete(source.text, eventId: source.id),
++        child: Padding(
++          padding: const EdgeInsets.fromLTRB(10, 7, 8, 7),
++          child: Row(
++            children: [
++              Icon(Icons.event_outlined, size: 18, color: cs.tertiary),
++              const SizedBox(width: 8),
++              Expanded(
++                child: Column(
++                  crossAxisAlignment: CrossAxisAlignment.start,
++                  children: [
++                    Text(
++                      occurrence.text,
++                      style: theme.textTheme.bodyMedium?.copyWith(
++                        fontWeight: FontWeight.w600,
++                        color: past ? cs.onSurfaceVariant : cs.onSurface,
++                      ),
++                      maxLines: 2,
++                      overflow: TextOverflow.ellipsis,
++                    ),
++                    Wrap(
++                      spacing: 8,
++                      crossAxisAlignment: WrapCrossAlignment.center,
++                      children: [
++                        Text(
++                          _eventTimeLabel(
++                            occurrence,
++                            groupDate,
++                            prefs.resolveUse24Hour(
++                              MediaQuery.alwaysUse24HourFormatOf(context),
++                            ),
++                          ),
++                          style: theme.textTheme.bodySmall?.copyWith(
++                            color: cs.onSurfaceVariant,
++                          ),
++                        ),
++                        if (status != null)
++                          Text(
++                            status,
++                            style: theme.textTheme.bodySmall?.copyWith(
++                              color: past ? cs.onSurfaceVariant : cs.primary,
++                              fontWeight: FontWeight.w600,
++                            ),
++                          ),
++                      ],
++                    ),
++                  ],
++                ),
++              ),
++              PopupMenuButton<bool>(
++                tooltip: '日程操作',
++                icon: const Icon(Icons.more_vert, size: 18),
++                onSelected: (_) =>
++                    _confirmDelete(source.text, eventId: source.id),
++                itemBuilder: (_) => [
++                  const PopupMenuItem(value: true, child: Text('删除日程')),
++                ],
++              ),
++            ],
++          ),
++        ),
++      ),
++    );
++  }
++
++  String _eventTimeLabel(Event event, DateTime? groupDate, bool use24Hour) {
++    final start = eventLocalStart(event);
++    final end = eventLocalEnd(event);
++    final startDay = localDate(start);
++    final endDay = localDate(end);
++    String date(DateTime d) => '${d.month}月${d.day}日';
++    String time(DateTime d) {
++      final minute = d.minute.toString().padLeft(2, '0');
++      if (use24Hour) return '${d.hour.toString().padLeft(2, '0')}:$minute';
++      return '${d.hour < 12 ? '上午' : '下午'}${(d.hour + 11) % 12 + 1}:$minute';
++    }
++
++    final startDatePrefix = startDay == groupDate ? '' : '${date(start)} ';
++    if (event.isAllDay) {
++      return startDay == endDay
++          ? '$startDatePrefix全天'
++          : '${date(start)}－${date(end)} 全天';
++    }
++    final from = '$startDatePrefix${time(start)}';
++    if (!eventHasExplicitEnd(event)) return from;
++    final to = startDay == endDay ? time(end) : '${date(end)} ${time(end)}';
++    return '$from－$to';
++  }
++
++  void _snack(String message, {SnackBarAction? action}) {
++    if (!mounted) return;
++    ScaffoldMessenger.of(context)
++      ..hideCurrentSnackBar()
++      ..showSnackBar(SnackBar(content: Text(message), action: action));
++  }
++
++  Todo? _liveTodo(String id) {
++    for (final task in ref.read(tasksProvider)) {
++      if (task.id == id && !task.isDeleted) return task;
++    }
++    return null;
++  }
++
++  Future<void> _toggleTodo(String id, {Todo? undoOf}) async {
++    if (!mounted || _taskMutation) return;
++    final before = _liveTodo(id);
++    if (before == null ||
++        (undoOf != null &&
++            (!before.isCompleted ||
++                before.completedAt != undoOf.completedAt))) {
++      if (undoOf != null) _snack('待办状态已变更，无法撤销');
++      return;
++    }
++    _taskMutation = true;
++    try {
++      final controller = ref.read(taskControllerProvider.notifier);
++      if (before.isCompleted) {
++        // Todo.copyWith(null) would retain the old completion timestamp.
++        // Copy the latest record before clearing it so undo preserves edits.
++        final reopened = before.copyWith(isCompleted: false)
++          ..completedAt = null;
++        await controller.update(reopened);
++      } else {
++        await controller.toggleComplete(id);
++      }
++      if (!mounted) return;
++      if (ref.read(taskControllerProvider).hasError) {
++        _snack('无法更新待办，请重试');
++        return;
++      }
++      final after = _liveTodo(id);
++      if (after == null || after.isCompleted == before.isCompleted) return;
++      // Completing a recurring task may also create the next record. There
++      // is no atomic undo of that operation in the existing controller.
++      if (after.isCompleted && !before.isRecurring) {
++        _snack(
++          '待办已完成',
++          action: SnackBarAction(
++            label: '撤销',
++            onPressed: () => _toggleTodo(id, undoOf: after),
++          ),
++        );
++      } else {
++        _snack(after.isCompleted ? '待办已完成' : '已恢复为未完成');
++      }
++    } catch (_) {
++      _snack('无法更新待办，请重试');
++    } finally {
++      _taskMutation = false;
++    }
++  }
++
++  void _editTodo(Todo todo) {
++    Navigator.of(context).push(
++      MaterialPageRoute<void>(
++        builder: (_) => TaskEditorScreen(
++          todo: todo,
++          onSave: (updated) async {
++            if (!mounted) return;
++            await ref.read(taskControllerProvider.notifier).update(updated);
++            if (mounted && ref.read(taskControllerProvider).hasError) {
++              _snack('无法保存待办，请重试');
++            }
++          },
++        ),
++      ),
++    );
++  }
++
++  void _editEvent(Event source) {
++    Navigator.of(context).push(
++      MaterialPageRoute<void>(
++        builder: (_) => EventEditorScreen(
++          event: source,
++          onSave: (updated) async {
++            if (!mounted) return;
++            await ref.read(eventControllerProvider.notifier).update(updated);
++            if (mounted && ref.read(eventControllerProvider).hasError) {
++              _snack('无法保存日程，请重试');
++            }
++          },
++        ),
++      ),
++    );
++  }
++
++  Future<void> _confirmDelete(
++    String title, {
++    String? todoId,
++    String? eventId,
++  }) async {
++    final useBin = ref.read(preferencesStateProvider).enableBin;
++    final actionLabel = useBin ? '移至回收站' : '永久删除';
++    final confirm = await showDialog<bool>(
++      context: context,
++      builder: (dialogContext) => AlertDialog(
++        title: Text(actionLabel),
++        content: Text(useBin ? '将“$title”移至回收站？' : '永久删除“$title”？此操作无法撤销。'),
++        actions: [
++          TextButton(
++            onPressed: () => Navigator.pop(dialogContext, false),
++            child: const Text('取消'),
++          ),
++          TextButton(
++            onPressed: () => Navigator.pop(dialogContext, true),
++            child: Text(actionLabel),
++          ),
++        ],
++      ),
++    );
++    if (!mounted || confirm != true) return;
++    if (todoId != null && !_taskMutation) {
++      _taskMutation = true;
++      try {
++        await ref.read(taskControllerProvider.notifier).delete(todoId);
++        if (mounted && ref.read(taskControllerProvider).hasError) {
++          _snack('无法删除待办，请重试');
++        }
++      } finally {
++        _taskMutation = false;
++      }
++    } else if (eventId != null) {
++      await ref.read(eventControllerProvider.notifier).delete(eventId);
++      if (mounted && ref.read(eventControllerProvider).hasError) {
++        _snack('无法删除日程，请重试');
++      }
++    }
++  }
++}
+diff --git a/lib/widgets/expanded_agenda_sidebar.dart b/lib/widgets/expanded_agenda_sidebar.dart
+new file mode 100644
+index 0000000000000000000000000000000000000000..9df5084fcadbfd74694818c83ce82546a42974de
+--- /dev/null
++++ b/lib/widgets/expanded_agenda_sidebar.dart
+@@ -0,0 +1,836 @@
++// Trudido - A privacy-focused todo and notes app
++// Copyright (C) 2026 Dominik Müller
++// SPDX-License-Identifier: GPL-3.0-or-later
++
++import 'dart:math' as math;
++
++import 'package:flutter/material.dart';
++import 'package:flutter/services.dart';
++
++/// Month calendar and task shortcuts for the expanded agenda. The parent owns
++/// the current month, date and shortcut, as well as any vertical scrolling.
++class ExpandedAgendaSidebar extends StatelessWidget {
++  const ExpandedAgendaSidebar({
++    super.key,
++    required this.today,
++    required this.visibleMonth,
++    required this.selectedDate,
++    required this.dateViewActive,
++    required this.activeShortcutIndex,
++    required this.shortcutCounts,
++    required this.onShortcutSelected,
++    required this.onDateSelected,
++    required this.onVisibleMonthChanged,
++    required this.onToday,
++    required this.hasEvents,
++    required this.hasTodos,
++    this.startWeekday = DateTime.monday,
++  }) : assert(shortcutCounts.length == 5);
++
++  final DateTime today;
++  final DateTime visibleMonth;
++  final DateTime selectedDate;
++  final bool dateViewActive;
++  final int? activeShortcutIndex;
++
++  /// In order: 全部任务, 最近七天, 已逾期, 随时可做, 已完成.
++  final List<int> shortcutCounts;
++  final ValueChanged<int> onShortcutSelected;
++  final ValueChanged<DateTime> onDateSelected;
++  final ValueChanged<DateTime> onVisibleMonthChanged;
++  final VoidCallback onToday;
++  final bool Function(DateTime) hasEvents;
++  final bool Function(DateTime) hasTodos;
++
++  /// Matches the preference: 0 = Sunday, 1 = Monday, …, 6 = Saturday.
++  /// DateTime.sunday (7) is also accepted.
++  final int startWeekday;
++
++  static const _shortcuts = <(String, IconData)>[
++    ('全部任务', Icons.grid_view_rounded),
++    ('最近七天', Icons.date_range_outlined),
++    ('已逾期', Icons.schedule_rounded),
++    ('随时可做', Icons.inbox_outlined),
++    ('已完成', Icons.check_circle_outline_rounded),
++  ];
++
++  static const _weekdays = ['日', '一', '二', '三', '四', '五', '六'];
++  static const _minYear = 1;
++  static const _maxYear = 9999;
++
++  @override
++  Widget build(BuildContext context) {
++    final theme = Theme.of(context);
++    final colors = theme.colorScheme;
++    final month = DateTime(visibleMonth.year, visibleMonth.month);
++    final firstWeekday = startWeekday >= 0 && startWeekday <= 7
++        ? startWeekday % 7
++        : DateTime.monday;
++    final leading = (month.weekday - firstWeekday) % 7;
++    final daysInMonth = DateUtils.getDaysInMonth(month.year, month.month);
++    final weeks = (leading + daysInMonth + 6) ~/ 7;
++    final eventColor = colors.primary;
++    final todoColor = colors.tertiary;
++    final outlineTodo = eventColor == todoColor;
++
++    void changeMonth(DateTime value) {
++      if (value.year < _minYear ||
++          value.year > _maxYear ||
++          DateUtils.isSameMonth(month, value)) {
++        return;
++      }
++      onVisibleMonthChanged(DateTime(value.year, value.month));
++    }
++
++    final previous = DateTime(month.year, month.month - 1);
++    final next = DateTime(month.year, month.month + 1);
++    return Column(
++      mainAxisSize: MainAxisSize.min,
++      crossAxisAlignment: CrossAxisAlignment.stretch,
++      children: [
++        _SidebarCard(
++          child: LayoutBuilder(
++            builder: (context, constraints) {
++              final scaler = MediaQuery.textScalerOf(context);
++              final cellWidth = constraints.maxWidth / 7;
++              final dayExtent = math.min(
++                cellWidth,
++                math.max(28.0, scaler.scale(16) * 1.47),
++              );
++              final rowHeight = math.max(
++                cellWidth.clamp(34.0, 42.0).toDouble(),
++                dayExtent + 7,
++              );
++              return Column(
++                mainAxisSize: MainAxisSize.min,
++                crossAxisAlignment: CrossAxisAlignment.stretch,
++                children: [
++                  _MonthHeader(
++                    month: month,
++                    onPickMonth: () async {
++                      final chosen = await showDialog<DateTime>(
++                        context: context,
++                        builder: (_) => _MonthPickerDialog(
++                          initialMonth: month,
++                          today: today,
++                        ),
++                      );
++                      if (chosen != null && context.mounted) {
++                        changeMonth(chosen);
++                      }
++                    },
++                    onToday: onToday,
++                    onPrevious: previous.year >= _minYear
++                        ? () => changeMonth(previous)
++                        : null,
++                    onNext: next.year <= _maxYear
++                        ? () => changeMonth(next)
++                        : null,
++                  ),
++                  const Divider(height: 1),
++                  _MonthSwipe(
++                    onPrevious: () => changeMonth(previous),
++                    onNext: () => changeMonth(next),
++                    child: Column(
++                      mainAxisSize: MainAxisSize.min,
++                      children: [
++                        Row(
++                          children: [
++                            for (var i = 0; i < 7; i++)
++                              Expanded(
++                                child: Padding(
++                                  padding: const EdgeInsets.symmetric(
++                                    vertical: 4,
++                                  ),
++                                  child: Text(
++                                    _weekdays[(firstWeekday + i) % 7],
++                                    textAlign: TextAlign.center,
++                                    semanticsLabel:
++                                        '星期${_weekdays[(firstWeekday + i) % 7]}',
++                                    style: theme.textTheme.labelLarge?.copyWith(
++                                      fontWeight: FontWeight.w600,
++                                      color: colors.onSurfaceVariant,
++                                    ),
++                                  ),
++                                ),
++                              ),
++                          ],
++                        ),
++                        for (var week = 0; week < weeks; week++)
++                          SizedBox(
++                            height: rowHeight,
++                            child: Row(
++                              crossAxisAlignment: CrossAxisAlignment.stretch,
++                              children: [
++                                for (var column = 0; column < 7; column++)
++                                  Expanded(
++                                    child: _dayCell(
++                                      month,
++                                      week * 7 + column + 1 - leading,
++                                      dayExtent,
++                                      eventColor,
++                                      todoColor,
++                                      outlineTodo,
++                                      changeMonth,
++                                    ),
++                                  ),
++                              ],
++                            ),
++                          ),
++                      ],
++                    ),
++                  ),
++                  const Divider(height: 1),
++                  Padding(
++                    padding: const EdgeInsets.symmetric(vertical: 8),
++                    child: Wrap(
++                      alignment: WrapAlignment.center,
++                      spacing: 20,
++                      runSpacing: 4,
++                      children: [
++                        _LegendItem('日程', color: eventColor),
++                        _LegendItem(
++                          '有日期待办',
++                          color: todoColor,
++                          outlined: outlineTodo,
++                        ),
++                      ],
++                    ),
++                  ),
++                ],
++              );
++            },
++          ),
++        ),
++        const SizedBox(height: 12),
++        _SidebarCard(
++          child: Column(
++            mainAxisSize: MainAxisSize.min,
++            crossAxisAlignment: CrossAxisAlignment.stretch,
++            children: [
++              Padding(
++                padding: const EdgeInsets.only(top: 4, bottom: 4),
++                child: Semantics(
++                  header: true,
++                  child: Text(
++                    '快捷视图',
++                    style: theme.textTheme.titleMedium?.copyWith(
++                      fontWeight: FontWeight.w700,
++                    ),
++                  ),
++                ),
++              ),
++              for (var i = 0; i < _shortcuts.length; i++) ...[
++                if (i > 0) const Divider(height: 1),
++                _ShortcutRow(
++                  label: _shortcuts[i].$1,
++                  icon: _shortcuts[i].$2,
++                  count: shortcutCounts[i],
++                  selected: !dateViewActive && activeShortcutIndex == i,
++                  onTap: () => onShortcutSelected(i),
++                ),
++              ],
++            ],
++          ),
++        ),
++      ],
++    );
++  }
++
++  Widget _dayCell(
++    DateTime month,
++    int day,
++    double dayExtent,
++    Color eventColor,
++    Color todoColor,
++    bool outlineTodo,
++    ValueChanged<DateTime> changeMonth,
++  ) {
++    // Calendar arithmetic rather than a Duration keeps dates aligned at DST changes.
++    final date = DateTime(month.year, month.month, day);
++    final inMonth = DateUtils.isSameMonth(date, month);
++    final canSelect = date.year >= _minYear && date.year <= _maxYear;
++    return _CalendarDay(
++      date: date,
++      dayExtent: dayExtent,
++      inMonth: inMonth,
++      selected: dateViewActive && DateUtils.isSameDay(date, selectedDate),
++      isToday: DateUtils.isSameDay(date, today),
++      eventColor: hasEvents(date) ? eventColor : null,
++      todoColor: hasTodos(date) ? todoColor : null,
++      outlineTodo: outlineTodo,
++      onTap: !canSelect
++          ? null
++          : () {
++              if (!inMonth) changeMonth(date);
++              onDateSelected(date);
++            },
++    );
++  }
++}
++
++class _SidebarCard extends StatelessWidget {
++  const _SidebarCard({required this.child});
++
++  final Widget child;
++
++  @override
++  Widget build(BuildContext context) {
++    final colors = Theme.of(context).colorScheme;
++    final dark = colors.brightness == Brightness.dark;
++    return Card(
++      elevation: 0,
++      margin: EdgeInsets.zero,
++      clipBehavior: Clip.antiAlias,
++      color: dark
++          ? colors.surfaceContainerLow
++          : Color.alphaBlend(
++              colors.primary.withValues(alpha: 0.07),
++              colors.surfaceContainerLow,
++            ),
++      shape: RoundedRectangleBorder(
++        borderRadius: BorderRadius.circular(16),
++        side: BorderSide(
++          color: dark
++              ? colors.outlineVariant
++              : colors.primary.withValues(alpha: 0.18),
++          width: 0.5,
++        ),
++      ),
++      child: Padding(
++        padding: const EdgeInsets.fromLTRB(12, 6, 12, 6),
++        child: child,
++      ),
++    );
++  }
++}
++
++class _MonthHeader extends StatelessWidget {
++  const _MonthHeader({
++    required this.month,
++    required this.onPickMonth,
++    required this.onToday,
++    required this.onPrevious,
++    required this.onNext,
++  });
++
++  final DateTime month;
++  final VoidCallback onPickMonth;
++  final VoidCallback onToday;
++  final VoidCallback? onPrevious;
++  final VoidCallback? onNext;
++
++  @override
++  Widget build(BuildContext context) {
++    final theme = Theme.of(context);
++    final colors = theme.colorScheme;
++    final titleStyle = theme.textTheme.titleMedium?.copyWith(
++      fontWeight: FontWeight.w700,
++    );
++    final monthLabel = '${month.year}年${month.month}月';
++    final title = Tooltip(
++      message: '选择年月',
++      child: TextButton(
++        onPressed: onPickMonth,
++        style: TextButton.styleFrom(
++          foregroundColor: colors.onSurface,
++          padding: EdgeInsets.zero,
++          minimumSize: const Size(44, 44),
++          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
++          textStyle: titleStyle,
++          alignment: Alignment.centerLeft,
++        ),
++        child: Row(
++          mainAxisSize: MainAxisSize.min,
++          children: [
++            Flexible(child: Text(monthLabel)),
++            const SizedBox(width: 4),
++            Icon(Icons.expand_more, size: 16, color: colors.onSurfaceVariant),
++          ],
++        ),
++      ),
++    );
++    final today = FilledButton(
++      onPressed: onToday,
++      style: FilledButton.styleFrom(
++        backgroundColor: colors.primaryContainer,
++        foregroundColor: colors.onPrimaryContainer,
++        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
++        minimumSize: const Size(44, 32),
++      ),
++      child: const Text('今天'),
++    );
++    final navStyle = IconButton.styleFrom(
++      foregroundColor: colors.primary,
++      minimumSize: const Size(44, 44),
++      padding: EdgeInsets.zero,
++      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
++    );
++    Widget navButton(String tooltip, IconData icon, VoidCallback? action) {
++      return IconButton(
++        tooltip: tooltip,
++        icon: Icon(icon, size: 20),
++        onPressed: action,
++        style: navStyle,
++      );
++    }
++
++    final controls = [
++      today,
++      navButton('上个月', Icons.chevron_left, onPrevious),
++      navButton('下个月', Icons.chevron_right, onNext),
++    ];
++    return LayoutBuilder(
++      builder: (context, constraints) {
++        final scaler = MediaQuery.textScalerOf(context);
++        if (constraints.maxWidth >= 104 + scaler.scale(16) * 8.5) {
++          return Row(
++            children: [
++              Expanded(child: title),
++              ...controls,
++            ],
++          );
++        }
++        return Column(
++          crossAxisAlignment: CrossAxisAlignment.stretch,
++          children: [
++            title,
++            Wrap(alignment: WrapAlignment.end, children: controls),
++          ],
++        );
++      },
++    );
++  }
++}
++
++class _MonthSwipe extends StatefulWidget {
++  const _MonthSwipe({
++    required this.onPrevious,
++    required this.onNext,
++    required this.child,
++  });
++
++  final VoidCallback onPrevious;
++  final VoidCallback onNext;
++  final Widget child;
++
++  @override
++  State<_MonthSwipe> createState() => _MonthSwipeState();
++}
++
++class _MonthSwipeState extends State<_MonthSwipe> {
++  double _drag = 0;
++
++  @override
++  Widget build(BuildContext context) {
++    return GestureDetector(
++      behavior: HitTestBehavior.opaque,
++      excludeFromSemantics: true,
++      onHorizontalDragStart: (_) => _drag = 0,
++      onHorizontalDragUpdate: (details) => _drag += details.primaryDelta ?? 0,
++      onHorizontalDragEnd: (details) {
++        final velocity = details.primaryVelocity ?? 0;
++        final direction = _drag.abs() >= 32
++            ? _drag.sign
++            : velocity.abs() >= 350
++            ? velocity.sign
++            : 0;
++        if (direction < 0) widget.onNext();
++        if (direction > 0) widget.onPrevious();
++      },
++      child: widget.child,
++    );
++  }
++}
++
++class _CalendarDay extends StatelessWidget {
++  const _CalendarDay({
++    required this.date,
++    required this.dayExtent,
++    required this.inMonth,
++    required this.selected,
++    required this.isToday,
++    required this.eventColor,
++    required this.todoColor,
++    required this.outlineTodo,
++    required this.onTap,
++  });
++
++  final DateTime date;
++  final double dayExtent;
++  final bool inMonth;
++  final bool selected;
++  final bool isToday;
++  final Color? eventColor;
++  final Color? todoColor;
++  final bool outlineTodo;
++  final VoidCallback? onTap;
++
++  @override
++  Widget build(BuildContext context) {
++    final theme = Theme.of(context);
++    final colors = theme.colorScheme;
++    final foreground = selected
++        ? colors.onPrimary
++        : isToday
++        ? colors.primary
++        : inMonth
++        ? colors.onSurface
++        : Color.alphaBlend(
++            colors.onSurfaceVariant.withValues(alpha: 0.70),
++            colors.surfaceContainerLow,
++          );
++    final description = [
++      '${date.year}年${date.month}月${date.day}日',
++      '星期${ExpandedAgendaSidebar._weekdays[date.weekday % 7]}',
++      if (isToday) '今天',
++      if (eventColor != null) '有日程',
++      if (todoColor != null) '有未完成的待办',
++    ].join('，');
++    return Semantics(
++      label: description,
++      button: true,
++      selected: selected,
++      enabled: onTap != null,
++      onTap: onTap,
++      child: InkWell(
++        onTap: onTap,
++        excludeFromSemantics: true,
++        borderRadius: BorderRadius.circular(8),
++        child: ExcludeSemantics(
++          child: Center(
++            child: Column(
++              mainAxisSize: MainAxisSize.min,
++              children: [
++                Ink(
++                  width: dayExtent,
++                  height: dayExtent,
++                  decoration: ShapeDecoration(
++                    shape: CircleBorder(
++                      side: isToday && !selected
++                          ? BorderSide(color: colors.primary)
++                          : BorderSide.none,
++                    ),
++                    color: selected ? colors.primary : null,
++                  ),
++                  child: Center(
++                    child: Padding(
++                      padding: const EdgeInsets.symmetric(
++                        horizontal: 3,
++                        vertical: 2,
++                      ),
++                      child: FittedBox(
++                        fit: BoxFit.scaleDown,
++                        child: Text(
++                          '${date.day}',
++                          style: theme.textTheme.bodyMedium?.copyWith(
++                            color: foreground,
++                            fontWeight: selected || isToday
++                                ? FontWeight.w700
++                                : null,
++                          ),
++                        ),
++                      ),
++                    ),
++                  ),
++                ),
++                const SizedBox(height: 1),
++                SizedBox(
++                  height: 4,
++                  child: Row(
++                    mainAxisSize: MainAxisSize.min,
++                    children: [
++                      if (eventColor case final color?) _Dot(color: color),
++                      if (eventColor != null && todoColor != null)
++                        const SizedBox(width: 2),
++                      if (todoColor case final color?)
++                        _Dot(color: color, outlined: outlineTodo),
++                    ],
++                  ),
++                ),
++              ],
++            ),
++          ),
++        ),
++      ),
++    );
++  }
++}
++
++class _Dot extends StatelessWidget {
++  const _Dot({required this.color, this.outlined = false});
++
++  final Color color;
++  final bool outlined;
++
++  @override
++  Widget build(BuildContext context) {
++    return DecoratedBox(
++      decoration: ShapeDecoration(
++        color: outlined ? null : color,
++        shape: CircleBorder(
++          side: outlined ? BorderSide(color: color) : BorderSide.none,
++        ),
++      ),
++      child: const SizedBox.square(dimension: 4),
++    );
++  }
++}
++
++class _LegendItem extends StatelessWidget {
++  const _LegendItem(this.label, {required this.color, this.outlined = false});
++
++  final String label;
++  final Color color;
++  final bool outlined;
++
++  @override
++  Widget build(BuildContext context) {
++    final theme = Theme.of(context);
++    return Row(
++      mainAxisSize: MainAxisSize.min,
++      children: [
++        _Dot(color: color, outlined: outlined),
++        const SizedBox(width: 6),
++        Flexible(
++          child: Text(
++            label,
++            style: theme.textTheme.bodySmall?.copyWith(
++              color: theme.colorScheme.onSurfaceVariant,
++            ),
++          ),
++        ),
++      ],
++    );
++  }
++}
++
++class _ShortcutRow extends StatelessWidget {
++  const _ShortcutRow({
++    required this.label,
++    required this.icon,
++    required this.count,
++    required this.selected,
++    required this.onTap,
++  });
++
++  final String label;
++  final IconData icon;
++  final int count;
++  final bool selected;
++  final VoidCallback onTap;
++
++  @override
++  Widget build(BuildContext context) {
++    final theme = Theme.of(context);
++    final colors = theme.colorScheme;
++    final shape = BorderRadius.circular(10);
++    return Semantics(
++      label: '$label，$count 项',
++      button: true,
++      selected: selected,
++      onTap: onTap,
++      child: Ink(
++        decoration: BoxDecoration(
++          color: selected ? colors.primaryContainer : null,
++          borderRadius: shape,
++        ),
++        child: InkWell(
++          onTap: onTap,
++          excludeFromSemantics: true,
++          borderRadius: shape,
++          child: ExcludeSemantics(
++            child: ConstrainedBox(
++              constraints: const BoxConstraints(minHeight: 42),
++              child: Padding(
++                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 5),
++                child: Row(
++                  children: [
++                    Icon(icon, size: 18, color: colors.primary),
++                    const SizedBox(width: 8),
++                    Expanded(
++                      child: Text(
++                        label,
++                        style: theme.textTheme.bodyMedium?.copyWith(
++                          color: selected
++                              ? colors.onPrimaryContainer
++                              : colors.onSurface,
++                          fontWeight: selected ? FontWeight.w600 : null,
++                        ),
++                      ),
++                    ),
++                    const SizedBox(width: 4),
++                    Flexible(
++                      child: Container(
++                        constraints: BoxConstraints(
++                          minWidth: 32,
++                          maxWidth: math.max(
++                            42.0,
++                            MediaQuery.textScalerOf(context).scale(42),
++                          ),
++                        ),
++                        padding: const EdgeInsets.symmetric(
++                          horizontal: 6,
++                          vertical: 2,
++                        ),
++                        decoration: ShapeDecoration(
++                          color: selected
++                              ? colors.primary
++                              : colors.surfaceContainerHighest,
++                          shape: const StadiumBorder(),
++                        ),
++                        child: FittedBox(
++                          fit: BoxFit.scaleDown,
++                          child: Text(
++                            '$count',
++                            style: theme.textTheme.labelMedium?.copyWith(
++                              color: selected
++                                  ? colors.onPrimary
++                                  : colors.onSurfaceVariant,
++                              fontWeight: FontWeight.w700,
++                            ),
++                          ),
++                        ),
++                      ),
++                    ),
++                    const SizedBox(width: 4),
++                    Icon(
++                      selected ? Icons.check_rounded : Icons.chevron_right,
++                      size: 16,
++                      color: selected
++                          ? colors.primary
++                          : colors.onSurfaceVariant,
++                    ),
++                  ],
++                ),
++              ),
++            ),
++          ),
++        ),
++      ),
++    );
++  }
++}
++
++class _MonthPickerDialog extends StatefulWidget {
++  const _MonthPickerDialog({required this.initialMonth, required this.today});
++
++  final DateTime initialMonth;
++  final DateTime today;
++
++  @override
++  State<_MonthPickerDialog> createState() => _MonthPickerDialogState();
++}
++
++class _MonthPickerDialogState extends State<_MonthPickerDialog> {
++  late final TextEditingController _year;
++  late int _month;
++  bool _invalidYear = false;
++
++  @override
++  void initState() {
++    super.initState();
++    _year = TextEditingController(text: '${widget.initialMonth.year}');
++    _month = widget.initialMonth.month;
++  }
++
++  @override
++  void dispose() {
++    _year.dispose();
++    super.dispose();
++  }
++
++  void _stepYear(int delta) {
++    final current = int.tryParse(_year.text.trim()) ?? widget.today.year;
++    final year = (current + delta).clamp(
++      ExpandedAgendaSidebar._minYear,
++      ExpandedAgendaSidebar._maxYear,
++    );
++    setState(() {
++      _year.text = '$year';
++      _invalidYear = false;
++    });
++  }
++
++  void _confirm() {
++    final year = int.tryParse(_year.text.trim());
++    if (year == null ||
++        year < ExpandedAgendaSidebar._minYear ||
++        year > ExpandedAgendaSidebar._maxYear) {
++      setState(() => _invalidYear = true);
++      return;
++    }
++    Navigator.of(context).pop(DateTime(year, _month));
++  }
++
++  @override
++  Widget build(BuildContext context) {
++    return AlertDialog(
++      title: const Text('选择年月'),
++      scrollable: true,
++      content: SizedBox(
++        width: 280,
++        child: Column(
++          mainAxisSize: MainAxisSize.min,
++          children: [
++            Row(
++              children: [
++                IconButton(
++                  tooltip: '上一年',
++                  icon: const Icon(Icons.chevron_left),
++                  onPressed: () => _stepYear(-1),
++                ),
++                Expanded(
++                  child: TextField(
++                    controller: _year,
++                    keyboardType: TextInputType.number,
++                    textInputAction: TextInputAction.done,
++                    inputFormatters: [
++                      FilteringTextInputFormatter.digitsOnly,
++                      LengthLimitingTextInputFormatter(4),
++                    ],
++                    textAlign: TextAlign.center,
++                    onChanged: (_) {
++                      if (_invalidYear) setState(() => _invalidYear = false);
++                    },
++                    decoration: InputDecoration(
++                      labelText: '年份',
++                      border: const OutlineInputBorder(),
++                      errorText: _invalidYear ? '请输入 1–9999' : null,
++                    ),
++                  ),
++                ),
++                IconButton(
++                  tooltip: '下一年',
++                  icon: const Icon(Icons.chevron_right),
++                  onPressed: () => _stepYear(1),
++                ),
++              ],
++            ),
++            const SizedBox(height: 12),
++            Wrap(
++              alignment: WrapAlignment.center,
++              spacing: 6,
++              children: [
++                for (var m = 1; m <= 12; m++)
++                  ChoiceChip(
++                    label: Text('$m月'),
++                    selected: _month == m,
++                    showCheckmark: false,
++                    onSelected: (_) => setState(() => _month = m),
++                  ),
++              ],
++            ),
++          ],
++        ),
++      ),
++      actions: [
++        TextButton(
++          onPressed: () => Navigator.of(context).pop(),
++          child: const Text('取消'),
++        ),
++        FilledButton(onPressed: _confirm, child: const Text('确定')),
++      ],
++    );
++  }
++}
+diff --git a/lib/widgets/expanded_agenda_tab.dart b/lib/widgets/expanded_agenda_tab.dart
+new file mode 100644
+index 0000000000000000000000000000000000000000..66844965a142ef60686c32d0f3cefa466d09e89b
+--- /dev/null
++++ b/lib/widgets/expanded_agenda_tab.dart
+@@ -0,0 +1,225 @@
++import 'package:flutter/material.dart';
++import 'package:flutter_riverpod/flutter_riverpod.dart';
++
++import '../providers/app_providers.dart';
++import '../providers/filter_providers.dart';
++import '../providers/local_date_providers.dart';
++import '../services/folder_provider.dart';
++import '../services/storage_service.dart';
++import '../utils/local_event_dates.dart';
++import '../utils/state_notifiers.dart';
++import 'expanded_agenda_pane.dart';
++import 'expanded_agenda_sidebar.dart';
++import 'filters_sheet.dart';
++
++/// Session-only. The collapsed Tasks tab keeps its existing calendar state.
++final expandedAgendaSelectionProvider = stateProvider<ExpandedAgendaSelection>(
++  const ExpandedAgendaSelection(),
++);
++
++class ExpandedAgendaSelection {
++  const ExpandedAgendaSelection({this.date, this.month, this.view});
++
++  /// Null follows the current local day, including after midnight.
++  final DateTime? date;
++  final DateTime? month;
++  final ExpandedAgendaView? view;
++}
++
++class ExpandedAgendaTab extends ConsumerWidget {
++  const ExpandedAgendaTab({
++    super.key,
++    required this.onCreateTodo,
++    required this.onCreateEvent,
++  });
++
++  final ValueChanged<DateTime?> onCreateTodo;
++  final ValueChanged<DateTime?> onCreateEvent;
++
++  void _selectDate(WidgetRef ref, DateTime date) {
++    ref
++        .read(expandedAgendaSelectionProvider.notifier)
++        .update(
++          ExpandedAgendaSelection(
++            date: localDate(date),
++            month: DateTime(date.year, date.month),
++          ),
++        );
++  }
++
++  void _selectView(WidgetRef ref, ExpandedAgendaView view) {
++    final previous = ref.read(expandedAgendaSelectionProvider);
++    ref
++        .read(expandedAgendaSelectionProvider.notifier)
++        .update(
++          ExpandedAgendaSelection(
++            date: previous.date,
++            month: previous.month,
++            view: view,
++          ),
++        );
++  }
++
++  void _selectMonth(WidgetRef ref, DateTime month) {
++    final previous = ref.read(expandedAgendaSelectionProvider);
++    ref
++        .read(expandedAgendaSelectionProvider.notifier)
++        .update(
++          ExpandedAgendaSelection(
++            date: previous.date,
++            month: month,
++            view: previous.view,
++          ),
++        );
++  }
++
++  void _clearFilters(WidgetRef ref) {
++    final restoreCompleted = !ref.read(showCompletedProvider);
++    ref.read(listItemTypeFilterProvider.notifier).update('all');
++    ref.read(dueTodayFilterProvider.notifier).update(false);
++    ref.read(selectedTaskEventTagProvider.notifier).update(null);
++    ref.read(selectedPriorityProvider.notifier).update('all');
++    ref.read(selectedFolderProvider.notifier).update(null);
++    ref.read(showCompletedProvider.notifier).update(true);
++    if (restoreCompleted) StorageService.setShowCompletedTasks(true);
++  }
++
++  @override
++  Widget build(BuildContext context, WidgetRef ref) {
++    final now = ref.watch(localNowProvider);
++    final today = localDate(now.toLocal());
++    final selection = ref.watch(expandedAgendaSelectionProvider);
++    final date = selection.date ?? today;
++    final month = selection.month ?? DateTime(date.year, date.month);
++    final type = ref.watch(listItemTypeFilterProvider);
++    final dueToday = ref.watch(dueTodayFilterProvider);
++    final showCompleted = ref.watch(showCompletedProvider);
++    final tag = ref.watch(selectedTaskEventTagProvider);
++    final priority = ref.watch(selectedPriorityProvider);
++    final folder = ref.watch(selectedFolderProvider);
++    final todos = type == 'events_only'
++        ? <Never>[]
++        : ref.watch(filteredTasksProvider);
++    final events = type == 'tasks_only'
++        ? <Never>[]
++        : ref.watch(filteredEventsProvider);
++    final eventState = ref.watch(eventsLoadStateProvider);
++    final data = ExpandedAgendaData(now: now, todos: todos, events: events);
++    final progress = ExpandedAgendaData(
++      now: now,
++      todos: ref.watch(tasksProvider),
++      events: const [],
++    );
++    final firstDay = ref.watch(
++      preferencesStateProvider.select((p) => p.firstDayOfWeek),
++    );
++    final filtersActive =
++        type != 'all' ||
++        dueToday ||
++        !showCompleted ||
++        tag != null ||
++        priority != 'all' ||
++        folder != null;
++
++    Widget sidebar([BuildContext? sheet, StateSetter? setSheet]) {
++      final current = ref.read(expandedAgendaSelectionProvider);
++      final currentDate = current.date ?? today;
++      return ExpandedAgendaSidebar(
++        today: today,
++        visibleMonth: current.month ?? month,
++        selectedDate: currentDate,
++        dateViewActive: current.view == null,
++        activeShortcutIndex: current.view?.index,
++        shortcutCounts: ExpandedAgendaView.values.map(data.count).toList(),
++        startWeekday: firstDay,
++        onShortcutSelected: (index) {
++          _selectView(ref, ExpandedAgendaView.values[index]);
++          if (sheet != null) Navigator.of(sheet).pop();
++        },
++        onDateSelected: (date) {
++          _selectDate(ref, date);
++          if (sheet != null) Navigator.of(sheet).pop();
++        },
++        onVisibleMonthChanged: (month) {
++          _selectMonth(ref, month);
++          setSheet?.call(() {});
++        },
++        onToday: () {
++          ref
++              .read(expandedAgendaSelectionProvider.notifier)
++              .update(const ExpandedAgendaSelection());
++          if (sheet != null) Navigator.of(sheet).pop();
++        },
++        hasEvents: (date) => data.day(date).events.isNotEmpty,
++        hasTodos: (date) =>
++            data.day(date).todos.any((todo) => !todo.isCompleted),
++      );
++    }
++
++    final pane = ExpandedAgendaPane(
++      selectedDate: date,
++      now: now,
++      view: selection.view,
++      todos: todos,
++      events: events,
++      progressData: progress,
++      filtersActive: filtersActive,
++      onClearFilters: () => _clearFilters(ref),
++      isLoading: type != 'tasks_only' && eventState.isLoading,
++      hasError: type != 'tasks_only' && eventState.hasError,
++      onOverdue: () => _selectView(ref, ExpandedAgendaView.overdue),
++      onMore: () => showFiltersSheet(
++        context,
++        expandedAgenda: true,
++        onClearFilters: () => _clearFilters(ref),
++      ),
++      onCreateTodo: onCreateTodo,
++      onCreateEvent: onCreateEvent,
++    );
++
++    return Padding(
++      padding: const EdgeInsets.fromLTRB(16, 12, 16, 10),
++      child: LayoutBuilder(
++        builder: (context, size) {
++          final largeText = MediaQuery.textScalerOf(context).scale(14) > 21;
++          if (size.maxHeight < 400 || largeText) {
++            return Column(
++              crossAxisAlignment: CrossAxisAlignment.start,
++              children: [
++                TextButton.icon(
++                  icon: const Icon(Icons.calendar_month_outlined),
++                  label: const Text('月历和快捷视图'),
++                  onPressed: () => showModalBottomSheet<void>(
++                    context: context,
++                    isScrollControlled: true,
++                    useSafeArea: true,
++                    builder: (sheet) => SafeArea(
++                      child: StatefulBuilder(
++                        builder: (_, setSheet) => SingleChildScrollView(
++                          padding: const EdgeInsets.all(16),
++                          child: sidebar(sheet, setSheet),
++                        ),
++                      ),
++                    ),
++                  ),
++                ),
++                Expanded(child: pane),
++              ],
++            );
++          }
++          return Row(
++            crossAxisAlignment: CrossAxisAlignment.start,
++            children: [
++              Expanded(
++                flex: 45,
++                child: SingleChildScrollView(primary: false, child: sidebar()),
++              ),
++              const SizedBox(width: 14),
++              Expanded(flex: 55, child: SizedBox.expand(child: pane)),
++            ],
++          );
++        },
++      ),
++    );
++  }
++}
+diff --git a/lib/widgets/filter_chips.dart b/lib/widgets/filter_chips.dart
+index 5bfeff44e0a7ebcc35233f82fbf46dcbfbba5844..4ad86049dfc773dbd93883092e25a7f9c796c545 100644
+--- a/lib/widgets/filter_chips.dart
++++ b/lib/widgets/filter_chips.dart
+@@ -23,7 +23,9 @@ import '../theme/spacing_tokens.dart';
+ /// Material 3 compliant filter chips row for the Tasks tab.
+ /// Filters: item type (All/Todos/Events), Due Today, Show/Hide Completed, Clear.
+ class FilterChips extends ConsumerWidget {
+-  const FilterChips({super.key});
++  const FilterChips({super.key, this.onClearFilters});
++
++  final VoidCallback? onClearFilters;
+ 
+   static const String _allTagsValue = '__all_tags__';
+ 
+@@ -246,23 +248,24 @@ class FilterChips extends ConsumerWidget {
+                       iconTheme: IconThemeData(
+                         color: colorScheme.onSurfaceVariant,
+                       ),
+-                      onPressed: hasActiveFilters
+-                          ? () {
+-                              ref
+-                                  .read(dueTodayFilterProvider.notifier)
+-                                  .update(false);
+-                              ref
+-                                  .read(showCompletedProvider.notifier)
+-                                  .update(true);
+-                              ref
+-                                  .read(listItemTypeFilterProvider.notifier)
+-                                  .update('all');
+-                              ref
+-                                  .read(selectedTaskEventTagProvider.notifier)
+-                                  .update(null);
+-                              StorageService.setShowCompletedTasks(true);
+-                            }
+-                          : null,
++                      onPressed: onClearFilters ??
++                          (hasActiveFilters
++                              ? () {
++                                  ref
++                                      .read(dueTodayFilterProvider.notifier)
++                                      .update(false);
++                                  ref
++                                      .read(showCompletedProvider.notifier)
++                                      .update(true);
++                                  ref
++                                      .read(listItemTypeFilterProvider.notifier)
++                                      .update('all');
++                                  ref
++                                      .read(selectedTaskEventTagProvider.notifier)
++                                      .update(null);
++                                  StorageService.setShowCompletedTasks(true);
++                                }
++                              : null),
+                     ),
+                   ],
+                 ),
+diff --git a/lib/widgets/filters_sheet.dart b/lib/widgets/filters_sheet.dart
+index 59b1f9d553bda2e2299dd82705465094a2cd400d..494e692b81f1b4918986ffa4d8f16825fb5b132d 100644
+--- a/lib/widgets/filters_sheet.dart
++++ b/lib/widgets/filters_sheet.dart
+@@ -19,12 +19,17 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
+ 
+ import '../providers/filter_providers.dart';
+ import '../widgets/common/common.dart';
++import 'filter_chips.dart';
+ 
+ /// Shows the full, draggable filters sheet used by the overflow menu.
+ ///
+ /// This is extracted so the greeting header and the overflow menu open the
+ /// exact same sheet.
+-Future<void> showFiltersSheet(BuildContext context) {
++Future<void> showFiltersSheet(
++  BuildContext context, {
++  bool expandedAgenda = false,
++  VoidCallback? onClearFilters,
++}) {
+   return showModalBottomSheet(
+     context: context,
+     isScrollControlled: true,
+@@ -78,6 +83,10 @@ Future<void> showFiltersSheet(BuildContext context) {
+                             ),
+                           ),
+                           const Divider(),
++                          if (expandedAgenda) ...[
++                            FilterChips(onClearFilters: onClearFilters),
++                            const Divider(),
++                          ],
+ 
+                           const Padding(
+                             padding: EdgeInsets.only(top: 8.0, bottom: 4.0),
+@@ -129,7 +138,7 @@ Future<void> showFiltersSheet(BuildContext context) {
+ 
+                           const SizedBox(height: 8),
+ 
+-                          SwitchListTile(
++                          if (!expandedAgenda) SwitchListTile(
+                             title: const Text('显示已完成'),
+                             value: s,
+                             onChanged: (value) => innerRef
+diff --git a/lib/widgets/todo_list_tab.dart b/lib/widgets/todo_list_tab.dart
+index e41ac5e0095645c90e41cc7d6ba0e5912dd4c029..297266a02a5fa14c64c96d178eaff8a5c039f1f8 100644
+--- a/lib/widgets/todo_list_tab.dart
++++ b/lib/widgets/todo_list_tab.dart
+@@ -36,6 +36,7 @@ import '../models/todo.dart';
+ import '../models/event.dart' as app_event;
+ import '../models/holiday.dart';
+ import '../theme/spacing_tokens.dart';
++import '../utils/local_event_dates.dart';
+ import '../widgets/common/common.dart';
+ 
+ class TodoListTab extends ConsumerWidget {
+@@ -443,11 +444,7 @@ class TodoListTab extends ConsumerWidget {
+       } else if (event.occursOn(tomorrow)) {
+         scheduledTomorrow.add(event);
+       } else {
+-        final eventDate = DateTime(
+-          event.startDateTime.year,
+-          event.startDateTime.month,
+-          event.startDateTime.day,
+-        );
++        final eventDate = localDate(eventLocalStart(event));
+         if (eventDate.isAfter(tomorrow) && !eventDate.isAfter(endOfWeek)) {
+           scheduledThisWeek.add(event);
+         } else if (eventDate.isAfter(endOfWeek)) {
+@@ -953,11 +950,11 @@ class TodoListTab extends ConsumerWidget {
+     final String timeText;
+     if (event.isMultiDay) {
+       timeText =
+-          '${dateFormat.format(event.startDateTime)} – ${dateFormat.format(event.endDateTime)}';
++          '${dateFormat.format(eventLocalStart(event))} – ${dateFormat.format(eventLocalEnd(event))}';
+     } else if (event.isAllDay) {
+       timeText = '全天';
+     } else {
+-      timeText = timeFormat.format(event.startDateTime);
++      timeText = timeFormat.format(eventLocalStart(event));
+     }
+ 
+     final cardContent = Padding(
+@@ -1176,9 +1173,9 @@ class TodoListTab extends ConsumerWidget {
+     final isAllDay = event.isAllDay;
+     final timeText = isAllDay
+         ? '全天'
+-        : '${timeFormat.format(event.startDateTime)} – ${timeFormat.format(event.endDateTime)}';
++        : '${timeFormat.format(eventLocalStart(event))} – ${timeFormat.format(event.endDateTime)}';
+     final dateText = event.isMultiDay
+-        ? '${dateFormat.format(event.startDateTime)} – ${dateFormat.format(event.endDateTime)}'
++        ? '${dateFormat.format(eventLocalStart(event))} – ${dateFormat.format(eventLocalEnd(event))}'
+         : null;
+ 
+     return Dismissible(
+diff --git a/pubspec.yaml b/pubspec.yaml
+index 77cc710a01fdd4a4462e7cb6f0d37b9686b4110c..bcad4d137345817187f94233ffd098358f54135f 100644
+--- a/pubspec.yaml
++++ b/pubspec.yaml
+@@ -16,7 +16,7 @@ publish_to: "none" # Remove this line if you wish to publish to pub.dev
+ # https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/CoreFoundationKeys.html
+ # In Windows, build-name is used as the major, minor, and patch parts
+ # of the product and file versions while build-number is used as the build suffix.
+-version: 1.3.5+28 # V0.4.1 Chinese preview, based on upstream 1.3.5
++version: 1.3.5+29 # V0.5 Chinese preview, based on upstream 1.3.5
+ 
+ environment:
+   sdk: ^3.8.1
+diff --git a/test/v041_expanded_home_test.dart b/test/v041_expanded_home_test.dart
+index ce31c7f6d5a90e62961b5766908547c483fc5a6e..f2d57281086f612481d420ed42766760fba53cc0 100644
+--- a/test/v041_expanded_home_test.dart
++++ b/test/v041_expanded_home_test.dart
+@@ -9,6 +9,7 @@ import 'package:trudido/utils/state_notifiers.dart';
+ import 'package:trudido/models/note.dart';
+ import 'package:trudido/models/note_folder.dart';
+ import 'package:trudido/models/todo.dart';
++import 'package:trudido/providers/clock.dart';
+ import 'package:trudido/providers/filter_providers.dart';
+ import 'package:trudido/repositories/note_folder_repository.dart';
+ import 'package:trudido/screens/home_bottom_navigation.dart';
+@@ -72,6 +73,7 @@ void main() {
+         overrides: [
+           currentTabProvider.overrideWith(_TestTab.new),
+           folderNotifierProvider.overrideWith(_EmptyTaskFolders.new),
++          clockProvider.overrideWithValue(FixedClock(DateTime(2026, 12, 18, 13))),
+           liveTimeProvider.overrideWith(
+             (ref) => Stream.value(DateTime(2026, 12, 18, 13)),
+           ),
+diff --git a/test/v05_event_dates_test.dart b/test/v05_event_dates_test.dart
+new file mode 100644
+index 0000000000000000000000000000000000000000..24816085ffd5f91834f5b04598da20dd53d5c1d9
+--- /dev/null
++++ b/test/v05_event_dates_test.dart
+@@ -0,0 +1,209 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++
++import 'package:flutter_test/flutter_test.dart';
++import 'package:trudido/models/event.dart';
++import 'package:trudido/utils/local_event_dates.dart';
++
++DateTime dec(int day, [int hour = 0, int minute = 0, int second = 0]) =>
++    DateTime(2026, 12, day, hour, minute, second);
++
++Event event(
++  String id,
++  DateTime start,
++  DateTime end, {
++  String repeat = 'none',
++  int? interval,
++  List<int>? weekdays,
++  DateTime? until,
++  String? parent,
++  bool completed = false,
++  bool deleted = false,
++}) => Event(
++  id: id,
++  text: id,
++  startDateTime: start,
++  endDateTime: end,
++  repeatType: repeat,
++  repeatInterval: interval,
++  repeatDays: weekdays,
++  repeatEndDate: until,
++  parentRecurringEventId: parent,
++  isCompleted: completed,
++  isDeleted: deleted,
++);
++
++Iterable<String> ids(Iterable<Event> items) => items.map((e) => e.id);
++
++void main() {
++  test(
++    'all day inclusive, timed midnight exclusive, crossing from yesterday',
++    () {
++      final allDay = event('all day', dec(18), dec(18));
++      final fullSpan = event('full span', dec(17), dec(18));
++      final overnight = event('overnight', dec(17, 23), dec(18, 2));
++      final midnight = event('ends at midnight', dec(17, 23), dec(18));
++      final precise = event('00:00:01', dec(17, 23), dec(18, 0, 0, 1));
++      final startsAtMidnight = event(
++        'timed midnight',
++        encodeTimedEventStart(dec(18), dec(19)),
++        dec(19),
++      );
++      final missingEnd = event('point', dec(18, 9), dec(18, 9));
++      final deleted = event('deleted', dec(18), dec(19), deleted: true);
++      final data = [
++        allDay,
++        fullSpan,
++        overnight,
++        midnight,
++        precise,
++        startsAtMidnight,
++        missingEnd,
++        deleted,
++      ];
++      expect(ids(eventsForLocalDate(data, dec(18))), [
++        'full span',
++        'all day',
++        '00:00:01',
++        'overnight',
++        'timed midnight',
++        'point',
++      ]);
++      expect(eventsForLocalDate(data, dec(19)), isEmpty);
++      expect(allDay.hasEndedAt(dec(18, 23, 59)), isFalse);
++      expect(allDay.hasEndedAt(dec(19)), isTrue);
++      expect(eventHasExplicitEnd(missingEnd), isFalse);
++      expect(eventStatusLabel(missingEnd, dec(18, 11)), isNull);
++      expect(eventStatusLabel(overnight, dec(18)), '进行中');
++      expect(eventStatusLabel(overnight, dec(18, 2)), '已结束');
++      expect(eventStatusLabel(missingEnd, dec(18, 8)), isNull);
++    },
++  );
++
++  test(
++    'UTC timed instants are viewed locally, civil date keys stay floating',
++    () {
++      final localStart = dec(18, 23, 50);
++      final timed = event('utc instant', localStart.toUtc(), dec(19).toUtc());
++      final floating = event(
++        'floating',
++        DateTime.utc(2026, 12, 17),
++        DateTime.utc(2026, 12, 18),
++      );
++      expect(eventLocalStart(timed), localStart);
++      expect(
++        ids(eventsForLocalDate([timed, floating], DateTime.utc(2026, 12, 18))),
++        ['floating', 'utc instant'],
++      );
++      expect(eventsForLocalDate([timed, floating], dec(19)), isEmpty);
++      final imported = Event(
++        text: 'legacy phone all-day',
++        uid: '35',
++        sourceCalendarName: 'Phone',
++        startDateTime: dec(18),
++        endDateTime: dec(19),
++      );
++      expect(imported.occursOn(dec(18)), isTrue);
++      expect(imported.occursOn(dec(19)), isFalse);
++      expect(eventLocalEnd(imported), dec(18));
++    },
++  );
++
++  test(
++    'series project independently of completed anchor, deletion and end date',
++    () {
++      final daily = event(
++        'daily',
++        dec(15, 23),
++        dec(16, 3),
++        repeat: 'daily',
++        until: dec(19),
++        completed: true,
++      );
++      final cancelled = event(
++        'cancelled',
++        dec(18, 23),
++        dec(19, 3),
++        parent: daily.id,
++        deleted: true,
++      );
++      final replaced = event(
++        'child',
++        dec(16, 22),
++        dec(17, 2),
++        parent: daily.id,
++      );
++      final removed = event(
++        'removed series',
++        dec(5),
++        dec(5),
++        repeat: 'daily',
++        deleted: true,
++      );
++      final data = [daily, cancelled, replaced, removed];
++      expect(ids(eventsForLocalDate(data, dec(18))), ['daily']);
++      expect(ids(eventsForLocalDate(data, dec(17))), ['child', 'daily']);
++      final onRepeatEnd = eventsForLocalDate(data, dec(19)).single;
++      expect(onRepeatEnd.startDateTime, dec(19, 23));
++      expect(onRepeatEnd.isCompleted, isFalse);
++      expect(eventSeriesSource(data, onRepeatEnd), same(daily));
++      expect(eventsForLocalDate(data, dec(20)).single.endDateTime, dec(20, 3));
++      expect(eventsForLocalDate(data, dec(21)), isEmpty);
++      expect(eventsForLocalDateRange([daily], dec(19), 2), hasLength(2));
++    },
++  );
++
++  test('week intervals, custom weekdays and monthly/yearly clamping', () {
++    final weekly = event(
++      'weekly',
++      dec(7, 8),
++      dec(7, 9),
++      repeat: 'weekly',
++      weekdays: [1, 5],
++      interval: 2,
++    );
++    final custom = event(
++      'custom',
++      dec(7),
++      dec(7),
++      repeat: 'custom',
++      weekdays: [1, 5],
++      interval: 2,
++    );
++    expect(ids(eventsForLocalDate([weekly, custom], dec(11))), [
++      'custom',
++      'weekly',
++    ]);
++    expect(eventsForLocalDate([weekly, custom], dec(18)), isEmpty);
++    expect(ids(eventsForLocalDate([weekly, custom], dec(25))), [
++      'custom',
++      'weekly',
++    ]);
++    final jan31 = DateTime(2024, 1, 31, 9);
++    final feb29 = DateTime(2024, 2, 29, 9);
++    final monthly = event('monthly', jan31, jan31, repeat: 'monthly');
++    final yearly = event('yearly', feb29, feb29, repeat: 'yearly');
++    expect(eventsForLocalDate([monthly], feb29).single.startDateTime, feb29);
++    expect(eventsForLocalDate([yearly], DateTime(2025, 2, 28)), hasLength(1));
++    expect(eventsForLocalDate([monthly], DateTime(2024, 3, 31)), hasLength(1));
++  });
++
++  test(
++    'local day addition keeps civil midnight across spring and fall DST',
++    () {
++      final spring = DateTime(2026, 3, 8);
++      final fall = DateTime(2026, 11, 1);
++      expect(addLocalDays(spring, 1), DateTime(2026, 3, 9));
++      expect(addLocalDays(fall, 1), DateTime(2026, 11, 2));
++      final source = event(
++        '9AM',
++        DateTime(2026, 3, 7, 9),
++        DateTime(2026, 3, 7, 10),
++        repeat: 'daily',
++      );
++      expect(
++        eventLocalStart(eventsForLocalDate([source], spring).single),
++        DateTime(2026, 3, 8, 9),
++      );
++    },
++  );
++}
+diff --git a/test/v05_expanded_agenda_pane_test.dart b/test/v05_expanded_agenda_pane_test.dart
+new file mode 100644
+index 0000000000000000000000000000000000000000..dee83c506300089b9e003ce543bad1e4ba53489c
+--- /dev/null
++++ b/test/v05_expanded_agenda_pane_test.dart
+@@ -0,0 +1,272 @@
++import 'package:flutter/material.dart';
++import 'package:flutter_riverpod/flutter_riverpod.dart';
++import 'package:flutter_test/flutter_test.dart';
++import 'package:intl/date_symbol_data_local.dart';
++import 'package:trudido/controllers/task_controller.dart';
++import 'package:trudido/models/event.dart';
++import 'package:trudido/models/folder.dart';
++import 'package:trudido/models/todo.dart';
++import 'package:trudido/providers/app_providers.dart';
++import 'package:trudido/repositories/task_repository.dart';
++import 'package:trudido/screens/event_editor_screen.dart';
++import 'package:trudido/services/folder_provider.dart';
++import 'package:trudido/widgets/common/burst_checkbox.dart';
++import 'package:trudido/widgets/expanded_agenda_pane.dart';
++
++final _now = DateTime(2026, 12, 18, 13);
++final _today = DateTime(2026, 12, 18);
++
++Event _event(String title, DateTime start, DateTime end) =>
++    Event(text: title, startDateTime: start, endDateTime: end);
++
++class _NoFolders extends FolderNotifier {
++  @override
++  AsyncValue<List<Folder>> build() => const AsyncData([]);
++}
++
++class _TaskRepo extends TaskRepository {
++  _TaskRepo(this.items);
++  List<Todo> items;
++
++  @override
++  List<Todo> get tasks => items;
++
++  @override
++  Future<void> load() async {}
++}
++
++class _TaskController extends TaskController {
++  @override
++  Future<void> toggleComplete(String id) async {
++    final task = ref.read(tasksProvider).firstWhere((task) => task.id == id);
++    await update(task.copyWith(isCompleted: true, completedAt: _now));
++  }
++
++  @override
++  Future<void> update(Todo task) async {
++    final repo = ref.read(taskRepositoryProvider) as _TaskRepo;
++    repo.items = [for (final old in repo.items) old.id == task.id ? task : old];
++    await ref.read(tasksProvider.notifier).refresh();
++  }
++}
++
++void main() {
++  setUpAll(() => initializeDateFormatting('zh_CN'));
++
++  test('agenda buckets share counts and use local civil dates', () {
++    final expired = Todo(text: '过去待办', dueDate: DateTime(2026, 12, 17));
++    final completed = Todo(text: '已完成记录', dueDate: _today, isCompleted: true);
++    final anytime = Todo(text: '无截止任务');
++    final span = Todo(
++      text: '跨日待办',
++      startDate: _today,
++      dueDate: DateTime(2026, 12, 19, 18),
++    );
++    final deleted = Todo(text: '已删待办', dueDate: _today, isDeleted: true);
++    final cross = _event(
++      '跨日',
++      DateTime(2026, 12, 17, 20),
++      DateTime(2026, 12, 18, 1),
++    );
++    final allDay = _event('全天', _today, _today);
++    final midnight = _event('到午夜', DateTime(2026, 12, 17, 22), _today);
++    final edge = _event(
++      '第七天',
++      DateTime(2026, 12, 24, 9),
++      DateTime(2026, 12, 24, 10),
++    );
++    final later = _event(
++      '第八天',
++      DateTime(2026, 12, 25, 9),
++      DateTime(2026, 12, 25, 10),
++    );
++    final data = ExpandedAgendaData(
++      now: _now,
++      todos: [expired, completed, anytime, span, deleted],
++      events: [cross, midnight, allDay, edge, later],
++    );
++    final today = data.day(DateTime.utc(2026, 12, 18));
++    expect(today.todos, [completed, span]);
++    expect(today.completedCount, 1);
++    expect(today.events, [allDay, cross]);
++    expect(data.overdue, [expired]);
++    expect(data.anytime, [anytime]);
++    expect(data.completed, [completed]);
++    expect(data.nextSevenDays.map((day) => day.date.day), [18, 19, 24]);
++    expect(data.count(ExpandedAgendaView.nextSevenDays), 6);
++    expect(data.count(ExpandedAgendaView.all), 8);
++  });
++
++  testWidgets(
++    'fixed header, dark/large text, day-only rows and contextual create',
++    (tester) async {
++      tester.view.devicePixelRatio = 1;
++      tester.view.physicalSize = const Size(352, 550);
++      addTearDown(tester.view.resetDevicePixelRatio);
++      addTearDown(tester.view.resetPhysicalSize);
++      final created = <DateTime?>[];
++      final tomorrow = DateTime(2026, 12, 19);
++      final done = Todo(text: '被筛选的任务', dueDate: _today, isCompleted: true);
++      final anytime = Todo(text: '无日期待办');
++      final todaysEvents = [
++        _event('全天项目', _today, _today),
++        _event('过去项目', DateTime(2026, 12, 18, 8), DateTime(2026, 12, 18, 9)),
++        _event('进行项目', DateTime(2026, 12, 18, 12), DateTime(2026, 12, 18, 14)),
++        for (var i = 0; i < 15; i++)
++          _event(
++            '这是一个很长的日程的名称 $i',
++            DateTime(2026, 12, 18, 15),
++            DateTime(2026, 12, 18, 16),
++          ),
++      ];
++      var cleared = false;
++      Future<void> pump(DateTime date, {bool loading = false}) =>
++          tester.pumpWidget(
++            ProviderScope(
++              child: MaterialApp(
++                theme: ThemeData.dark(),
++                builder: (context, child) => MediaQuery(
++                  data: MediaQuery.of(
++                    context,
++                  ).copyWith(textScaler: const TextScaler.linear(1.6)),
++                  child: child!,
++                ),
++                home: Scaffold(
++                  body: ExpandedAgendaPane(
++                    selectedDate: date,
++                    now: _now,
++                    view: null,
++                    todos: [anytime],
++                    events: todaysEvents,
++                    progressData: ExpandedAgendaData(
++                      now: _now,
++                      todos: [done],
++                      events: [],
++                    ),
++                    filtersActive: true,
++                    onClearFilters: () => cleared = true,
++                    isLoading: loading,
++                    onOverdue: () {},
++                    onMore: () {},
++                    onCreateTodo: created.add,
++                    onCreateEvent: created.add,
++                  ),
++                ),
++              ),
++            ),
++          );
++      await pump(_today);
++      await tester.pumpAndSettle();
++      expect(tester.takeException(), isNull);
++      expect(find.text('待办完成 1/1'), findsOneWidget);
++      expect(find.text('全天'), findsOneWidget);
++      expect(find.text('已结束'), findsOneWidget);
++      expect(find.text('进行中'), findsOneWidget);
++      await tester.tap(find.text('清除筛选'));
++      expect(cleared, isTrue);
++      final heading = find.text('12月18日 · 星期五');
++      final headingOffset = tester.getTopLeft(heading);
++      await tester.drag(find.byType(ListView), const Offset(0, -480));
++      await tester.pumpAndSettle();
++      expect(tester.getTopLeft(heading), headingOffset);
++      expect(tester.takeException(), isNull);
++
++      await pump(tomorrow, loading: true);
++      await tester.pump();
++      expect(find.text('正在读取日程…'), findsOneWidget);
++      expect(find.text('暂无日程，点此新增'), findsNothing);
++      expect(find.text('随时可做'), findsNothing);
++      expect(find.text('无日期待办'), findsNothing);
++      await tester.tap(find.byTooltip('新增日程安排'));
++      await tester.tap(find.text('暂无待办，点此新增'));
++      expect(created, [tomorrow, tomorrow]);
++    },
++  );
++
++  testWidgets('opening a repeat instance edits its persisted source', (
++    tester,
++  ) async {
++    final series = _event(
++      '每日日程',
++      DateTime(2026, 12, 17, 9),
++      DateTime(2026, 12, 17, 10),
++    )..repeatType = 'daily';
++    await tester.pumpWidget(
++      ProviderScope(
++        overrides: [folderNotifierProvider.overrideWith(_NoFolders.new)],
++        child: MaterialApp(
++          home: Scaffold(
++            body: ExpandedAgendaPane(
++              selectedDate: _today,
++              now: _now,
++              view: null,
++              todos: const [],
++              events: [series],
++              onOverdue: () {},
++              onMore: () {},
++              onCreateTodo: (_) {},
++              onCreateEvent: (_) {},
++            ),
++          ),
++        ),
++      ),
++    );
++    await tester.tap(find.text(series.text));
++    await tester.pumpAndSettle();
++    final editor = tester.widget<EventEditorScreen>(
++      find.byType(EventEditorScreen),
++    );
++    expect(editor.event, same(series));
++    expect(tester.takeException(), isNull);
++  });
++
++  testWidgets('non-recurring completion undo preserves intervening edits', (
++    tester,
++  ) async {
++    final repo = _TaskRepo([Todo(text: '待办项目', dueDate: _today)]);
++    final container = ProviderContainer(
++      overrides: [
++        taskRepositoryProvider.overrideWithValue(repo),
++        taskControllerProvider.overrideWith(_TaskController.new),
++      ],
++    );
++    addTearDown(container.dispose);
++    await tester.pumpWidget(
++      UncontrolledProviderScope(
++        container: container,
++        child: MaterialApp(
++          home: Scaffold(
++            body: Consumer(
++              builder: (context, ref, child) => ExpandedAgendaPane(
++                selectedDate: _today,
++                now: _now,
++                view: null,
++                todos: ref.watch(tasksProvider),
++                events: const [],
++                onOverdue: () {},
++                onMore: () {},
++                onCreateTodo: (_) {},
++                onCreateEvent: (_) {},
++              ),
++            ),
++          ),
++        ),
++      ),
++    );
++    await tester.pumpAndSettle();
++    await tester.tap(find.byType(BurstCheckbox));
++    await tester.pumpAndSettle();
++    expect(repo.items.single.isCompleted, isTrue);
++    expect(find.text('已完成（1）'), findsOneWidget);
++    expect(find.text('待办项目'), findsNothing);
++    await container
++        .read(taskControllerProvider.notifier)
++        .update(repo.items.single.copyWith(text: '已重命名'));
++    await tester.tap(find.text('撤销'));
++    await tester.pumpAndSettle();
++    expect(repo.items.single.isCompleted, isFalse);
++    expect(repo.items.single.completedAt, isNull);
++    expect(find.text('已重命名'), findsOneWidget);
++    expect(tester.takeException(), isNull);
++  });
++}
+diff --git a/test/v05_expanded_agenda_sidebar_test.dart b/test/v05_expanded_agenda_sidebar_test.dart
+new file mode 100644
+index 0000000000000000000000000000000000000000..e13170d3aa948a6645e185606d72caba13b56ca3
+--- /dev/null
++++ b/test/v05_expanded_agenda_sidebar_test.dart
+@@ -0,0 +1,194 @@
++import 'package:flutter/material.dart';
++import 'package:flutter_test/flutter_test.dart';
++import 'package:trudido/widgets/expanded_agenda_sidebar.dart';
++
++void main() {
++  Finder day(String label) => find.bySemanticsLabel(RegExp('^$label，'));
++
++  testWidgets('month arrows and swipe do not select dates; today resets both', (
++    tester,
++  ) async {
++    final semantics = tester.ensureSemantics();
++
++    await tester.pumpWidget(const _Harness());
++    expect(find.text('2026年12月'), findsOneWidget);
++    expect(day('2026年12月18日'), findsOneWidget);
++    expect(
++      find.bySemanticsLabel('2026年12月18日，星期五，今天，有日程，有未完成的待办'),
++      findsOneWidget,
++    );
++
++    await tester.tap(find.byTooltip('上个月'));
++    await tester.pump();
++    expect(find.text('2026年11月'), findsOneWidget);
++    expect(find.text('selected: 2026-12-18'), findsOneWidget);
++
++    await tester.drag(day('2026年11月16日'), const Offset(-115, 0));
++    await tester.pump();
++    expect(find.text('2026年12月'), findsOneWidget);
++    expect(find.text('selected: 2026-12-18'), findsOneWidget);
++
++    await tester.tap(find.byTooltip('下个月'));
++    await tester.pump();
++    expect(find.text('2027年1月'), findsOneWidget);
++    await tester.tap(find.text('今天'));
++    await tester.pump();
++    expect(find.text('2026年12月'), findsOneWidget);
++    expect(find.text('selected: 2026-12-18'), findsOneWidget);
++    semantics.dispose();
++  });
++
++  testWidgets(
++    'year/month picker changes only month; spillover date exits shortcut',
++    (tester) async {
++      final semantics = tester.ensureSemantics();
++
++      await tester.pumpWidget(const _Harness());
++      await tester.tap(find.text('2026年12月'));
++      await tester.pumpAndSettle();
++      await tester.enterText(find.byType(TextField), '2028');
++      await tester.tap(find.text('3月'));
++      await tester.tap(find.text('确定'));
++      await tester.pumpAndSettle();
++      expect(find.text('2028年3月'), findsOneWidget);
++      expect(find.text('selected: 2026-12-18'), findsOneWidget);
++
++      await tester.tap(find.bySemanticsLabel('最近七天，10 项'));
++      await tester.pumpAndSettle();
++      expect(find.text('shortcut: 1'), findsOneWidget);
++      expect(find.byIcon(Icons.check_rounded), findsOneWidget);
++      await tester.tap(day('2028年2月28日'));
++      await tester.pumpAndSettle();
++      expect(find.text('2028年2月'), findsOneWidget);
++      expect(find.text('selected: 2028-02-28'), findsOneWidget);
++      expect(find.byIcon(Icons.check_rounded), findsNothing);
++      semantics.dispose();
++    },
++  );
++
++  testWidgets('Sunday start, six weeks and large fonts scroll in parent', (
++    tester,
++  ) async {
++    final semantics = tester.ensureSemantics();
++
++    await tester.pumpWidget(
++      _Harness(
++        initialMonth: DateTime(2026, 8),
++        startWeekday: 0,
++        textScaler: const TextScaler.linear(2),
++        width: 254,
++        height: 300,
++        dark: true,
++      ),
++    );
++    expect(
++      tester.getTopLeft(find.text('日')).dx,
++      lessThan(tester.getTopLeft(find.text('一')).dx),
++    );
++    // August 2026 starts on Saturday. With a Sunday start, August 31 is
++    // on the sixth week, alongside the first few days of September.
++    await tester.ensureVisible(
++      find.byWidgetPredicate(
++        (widget) =>
++            widget is Semantics &&
++            (widget.properties.label?.startsWith('2026年8月31日，') ?? false),
++      ),
++    );
++    await tester.pumpAndSettle();
++    expect(day('2026年8月31日'), findsOneWidget);
++    await tester.scrollUntilVisible(find.text('已完成'), 80);
++    await tester.tap(find.text('已完成'));
++    await tester.pumpAndSettle();
++    expect(find.text('shortcut: 4'), findsOneWidget);
++    expect(tester.takeException(), isNull);
++    semantics.dispose();
++  });
++}
++
++class _Harness extends StatefulWidget {
++  const _Harness({
++    this.initialMonth,
++    this.startWeekday = DateTime.monday,
++    this.textScaler = TextScaler.noScaling,
++    this.width = 284,
++    this.height = 564,
++    this.dark = false,
++  });
++
++  final DateTime? initialMonth;
++  final int startWeekday;
++  final TextScaler textScaler;
++  final double width;
++  final double height;
++  final bool dark;
++
++  @override
++  State<_Harness> createState() => _HarnessState();
++}
++
++class _HarnessState extends State<_Harness> {
++  final today = DateTime(2026, 12, 18);
++  late DateTime visible = widget.initialMonth ?? today;
++  late DateTime selected = today;
++  int? shortcut;
++
++  @override
++  Widget build(BuildContext context) {
++    return MaterialApp(
++      theme: ThemeData(
++        brightness: widget.dark ? Brightness.dark : Brightness.light,
++      ),
++      home: Scaffold(
++        body: Builder(
++          builder: (context) => MediaQuery(
++            data: MediaQuery.of(
++              context,
++            ).copyWith(textScaler: widget.textScaler),
++            child: Row(
++              crossAxisAlignment: CrossAxisAlignment.start,
++              children: [
++                SizedBox(
++                  width: widget.width,
++                  height: widget.height,
++                  child: SingleChildScrollView(
++                    child: ExpandedAgendaSidebar(
++                      today: today,
++                      visibleMonth: visible,
++                      selectedDate: selected,
++                      dateViewActive: shortcut == null,
++                      activeShortcutIndex: shortcut,
++                      shortcutCounts: const [13, 10, 1, 1, 1],
++                      startWeekday: widget.startWeekday,
++                      onShortcutSelected: (value) =>
++                          setState(() => shortcut = value),
++                      onDateSelected: (value) => setState(() {
++                        selected = value;
++                        shortcut = null;
++                      }),
++                      onVisibleMonthChanged: (value) =>
++                          setState(() => visible = value),
++                      onToday: () => setState(() {
++                        visible = today;
++                        selected = today;
++                        shortcut = null;
++                      }),
++                      hasEvents: (value) => value == today,
++                      hasTodos: (value) => value == today,
++                    ),
++                  ),
++                ),
++                Expanded(
++                  child: Text(
++                    shortcut != null
++                        ? 'shortcut: $shortcut'
++                        : 'selected: ${selected.toIso8601String().split('T').first}',
++                  ),
++                ),
++              ],
++            ),
++          ),
++        ),
++      ),
++    );
++  }
++}
+diff --git a/test/v05_expanded_agenda_tab_test.dart b/test/v05_expanded_agenda_tab_test.dart
+new file mode 100644
+index 0000000000000000000000000000000000000000..8f07c81ceacc121789959f9ec2d3a4ecc55a46af
+--- /dev/null
++++ b/test/v05_expanded_agenda_tab_test.dart
+@@ -0,0 +1,132 @@
++import 'package:flutter/material.dart';
++import 'package:flutter_riverpod/flutter_riverpod.dart';
++import 'package:flutter_test/flutter_test.dart';
++import 'package:intl/date_symbol_data_local.dart';
++import 'package:trudido/models/event.dart';
++import 'package:trudido/models/folder.dart';
++import 'package:trudido/models/todo.dart';
++import 'package:trudido/providers/app_providers.dart';
++import 'package:trudido/providers/clock.dart';
++import 'package:trudido/providers/filter_providers.dart';
++import 'package:trudido/providers/holiday_providers.dart';
++import 'package:trudido/services/folder_provider.dart';
++import 'package:trudido/utils/state_notifiers.dart';
++import 'package:trudido/widgets/expanded_agenda_pane.dart';
++import 'package:trudido/widgets/expanded_agenda_sidebar.dart';
++import 'package:trudido/widgets/expanded_agenda_tab.dart';
++import 'package:trudido/widgets/todo_list_tab.dart';
++
++class _NoFolders extends FolderNotifier {
++  @override
++  AsyncValue<List<Folder>> build() => const AsyncData([]);
++}
++
++final _todos = stateProvider<List<Todo>>([]);
++final _events = stateProvider<List<Event>>([]);
++
++void main() {
++  setUpAll(() => initializeDateFormatting('zh_CN'));
++
++  testWidgets('date, count, edit refresh, create and fold keep their link', (
++    tester,
++  ) async {
++    tester.view.devicePixelRatio = 1;
++    tester.view.physicalSize = const Size(680, 736);
++    addTearDown(tester.view.resetDevicePixelRatio);
++    addTearDown(tester.view.resetPhysicalSize);
++    final today = DateTime(2026, 12, 18);
++    final tomorrow = DateTime(2026, 12, 19);
++    final future = DateTime(2026, 12, 20);
++    final taskCreates = <DateTime?>[];
++    final eventCreates = <DateTime?>[];
++    final container = ProviderContainer(
++      overrides: [
++        clockProvider.overrideWithValue(FixedClock(DateTime(2026, 12, 18, 14))),
++        folderNotifierProvider.overrideWith(_NoFolders.new),
++        tasksProvider.overrideWithBuild((ref, notifier) => ref.watch(_todos)),
++        eventsProvider.overrideWithBuild((ref, notifier) => ref.watch(_events)),
++        eventsLoadStateProvider.overrideWithValue(const AsyncData(null)),
++        holidaysProvider.overrideWithBuild((ref, notifier) => const []),
++      ],
++    );
++    addTearDown(container.dispose);
++    final ended = Event(
++      text: '上午会议',
++      startDateTime: DateTime(2026, 12, 18, 9),
++      endDateTime: DateTime(2026, 12, 18, 10),
++    );
++    final task = Todo(text: '明天交稿', dueDate: tomorrow);
++    container.read(_todos.notifier).update([
++      task,
++      Todo(text: '未定日期'),
++      Todo(text: '今天完成', dueDate: today, isCompleted: true),
++    ]);
++    container.read(_events.notifier).update([ended]);
++    // Narrow calendar's saved date is independent of expanded selections.
++    container.read(selectedCalendarDateProvider.notifier).update(future);
++
++    await tester.pumpWidget(
++      UncontrolledProviderScope(
++        container: container,
++        child: MaterialApp(
++          home: Builder(
++            builder: (context) => Scaffold(
++              body: MediaQuery.sizeOf(context).width >= 600
++                  ? ExpandedAgendaTab(
++                      onCreateTodo: taskCreates.add,
++                      onCreateEvent: eventCreates.add,
++                    )
++                  : const TodoListTab(),
++            ),
++          ),
++        ),
++      ),
++    );
++    await tester.pumpAndSettle();
++    expect(find.text('上午会议'), findsOneWidget);
++    expect(find.text('已结束'), findsOneWidget);
++    final left = tester.getSize(find.byType(ExpandedAgendaSidebar)).width;
++    final right = tester.getSize(find.byType(ExpandedAgendaPane)).width;
++    expect(left / (left + right), closeTo(.45, .01));
++    expect(tester.takeException(), isNull);
++
++    await tester.tap(find.text('19'));
++    await tester.pumpAndSettle();
++    expect(find.text('明天交稿'), findsOneWidget);
++    expect(find.text('上午会议'), findsNothing);
++    await tester.tap(find.byTooltip('新增日程安排'));
++    await tester.tap(find.byTooltip('新增待办事项'));
++    expect(eventCreates.single, tomorrow);
++    expect(taskCreates.single, tomorrow);
++
++    container.read(_todos.notifier).update([task.copyWith(dueDate: future)]);
++    container.read(_events.notifier).update([
++      ended.copyWith(
++        startDateTime: DateTime(2026, 12, 19, 9),
++        endDateTime: DateTime(2026, 12, 19, 10),
++      ),
++    ]);
++    await tester.pumpAndSettle();
++    expect(find.text('明天交稿'), findsNothing);
++    expect(find.text('上午会议'), findsOneWidget);
++
++    await tester.tap(find.text('全部任务'));
++    await tester.pumpAndSettle();
++    expect(
++      container.read(expandedAgendaSelectionProvider).view,
++      ExpandedAgendaView.all,
++    );
++    tester.view.physicalSize = const Size(360, 780);
++    await tester.pumpAndSettle();
++    expect(find.byType(TodoListTab), findsOneWidget);
++    expect(find.byType(ExpandedAgendaSidebar), findsNothing);
++    expect(container.read(selectedCalendarDateProvider), future);
++    tester.view.physicalSize = const Size(680, 736);
++    await tester.pumpAndSettle();
++    expect(
++      container.read(expandedAgendaSelectionProvider).view,
++      ExpandedAgendaView.all,
++    );
++    expect(tester.takeException(), isNull);
++  });
++}
+diff --git a/test/v05_overview_events_test.dart b/test/v05_overview_events_test.dart
+new file mode 100644
+index 0000000000000000000000000000000000000000..d5914fd5da374d0467e99d70debdd4ad5eb53f5b
+--- /dev/null
++++ b/test/v05_overview_events_test.dart
+@@ -0,0 +1,240 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++
++import 'dart:async';
++import 'dart:io';
++
++import 'package:flutter/material.dart';
++import 'package:flutter_riverpod/flutter_riverpod.dart';
++import 'package:flutter_test/flutter_test.dart';
++import 'package:hive/hive.dart';
++import 'package:intl/date_symbol_data_local.dart';
++import 'package:trudido/controllers/event_controller.dart';
++import 'package:trudido/models/event.dart';
++import 'package:trudido/providers/app_providers.dart';
++import 'package:trudido/providers/clock.dart';
++import 'package:trudido/providers/filter_providers.dart';
++import 'package:trudido/providers/local_date_providers.dart';
++import 'package:trudido/repositories/event_repository.dart';
++import 'package:trudido/repositories/note_folder_repository.dart';
++import 'package:trudido/screens/overview_tab.dart';
++import 'package:trudido/utils/local_event_dates.dart';
++
++import 'v05_event_dates_test.dart' show dec, event, ids;
++
++class _AdjustableClock implements Clock {
++  _AdjustableClock(this.value);
++  DateTime value;
++
++  @override
++  DateTime now() => value;
++}
++
++class _MemoryRepository extends EventRepository {
++  final initialRead = Completer<void>();
++  final persisted = <Event>[];
++  Object? readError;
++
++  @override
++  Future<void> load() async {
++    await initialRead.future;
++    if (readError case final error?) throw error;
++    setTestEvents(persisted);
++  }
++
++  @override
++  Future<Event> add(Event event) async {
++    persisted.add(event);
++    setTestEvents(persisted);
++    return event;
++  }
++
++  @override
++  Future<Event> update(Event event) async {
++    persisted[persisted.indexWhere((e) => e.id == event.id)] = event;
++    setTestEvents(persisted);
++    return event;
++  }
++
++  @override
++  Future<void> delete(String id) async {
++    persisted.removeWhere((e) => e.id == id);
++    setTestEvents(persisted);
++  }
++}
++
++ProviderContainer _container(EventRepository repo, Clock clock) =>
++    ProviderContainer(
++      retry: (_, _) => null,
++      overrides: [
++        eventRepositoryProvider.overrideWithValue(repo),
++        clockProvider.overrideWithValue(clock),
++        liveTimeProvider.overrideWith((_) => Stream.value(clock.now())),
++        overviewFolderShortcutsProvider.overrideWith((_) => const []),
++        overviewLatestNotesProvider.overrideWith((_) => const AsyncData([])),
++        noteFoldersProvider.overrideWithBuild((ref, notifier) async => []),
++      ],
++    );
++
++void main() {
++  setUpAll(() => initializeDateFormatting('zh_CN'));
++
++  test(
++    'first load/error/empty are distinct, writes update both data paths',
++    () async {
++      final repo = _MemoryRepository()..readError = StateError('read failed');
++      final clock = FixedClock(dec(18, 15));
++      final container = _container(repo, clock);
++      addTearDown(container.dispose);
++      final today = eventsForLocalDateStateProvider(dec(18));
++      final watch = container.listen(today, (_, _) {});
++      addTearDown(watch.close);
++      expect(container.read(eventsLoadStateProvider).isLoading, isTrue);
++      expect(watch.read().isLoading, isTrue);
++      repo.initialRead.complete();
++      await container.pump();
++      expect(container.read(eventsLoadStateProvider).hasError, isTrue);
++      expect(watch.read().hasError, isTrue);
++      repo.readError = null;
++      await container.read(eventsProvider.notifier).refresh();
++      expect(watch.read().requireValue, isEmpty);
++
++      final controller = container.read(eventControllerProvider.notifier);
++      final input = event('new today', dec(18), dec(18));
++      await controller.add(input);
++      expect(ids(container.read(overviewEventsProvider)), ['new today']);
++      expect(ids(watch.read().requireValue), ['new today']);
++      await controller.update(
++        input.copyWith(startDateTime: dec(19), endDateTime: dec(19)),
++      );
++      expect(watch.read().requireValue, isEmpty);
++      expect(
++        container.read(overviewEventsProvider).single.startDateTime,
++        dec(19),
++      );
++      expect(
++        container.read(eventsForDateProvider(dec(19))).single.id,
++        input.id,
++      );
++      final restarted = _container(repo, clock);
++      addTearDown(restarted.dispose);
++      await restarted.read(eventsProvider.notifier).ensureLoaded();
++      expect(
++        restarted.read(overviewEventsProvider).single.startDateTime,
++        dec(19),
++      );
++      await controller.delete(input.id);
++      expect(container.read(overviewEventsProvider), isEmpty);
++      expect(container.read(eventsForDateProvider(dec(19))), isEmpty);
++    },
++  );
++
++  testWidgets(
++    'visible home preserves all valid today events and advances on midnight and resume',
++    (tester) async {
++      final clock = _AdjustableClock(dec(18, 23, 59, 59));
++      final repo = _MemoryRepository()
++        ..persisted.addAll([
++          event('yesterday', dec(17, 8), dec(17, 9)),
++          event('crossing', dec(17, 8), dec(18, 8)),
++          event('midnight exclusive', dec(17, 20), dec(18)),
++          event('still active', dec(18, 23), dec(19, 2)),
++          event('all day', dec(18), dec(18)),
++          event('cancelled', dec(18), dec(18), deleted: true),
++          for (var i = 1; i <= 6; i++)
++            event('ended $i', dec(18, i), dec(18, i + 1)),
++          event('tomorrow', dec(19, 8), dec(19, 9)),
++          event('outside window', dec(25, 8), dec(25, 9)),
++        ]);
++      final container = _container(repo, clock);
++      addTearDown(container.dispose);
++      await tester.pumpWidget(
++        UncontrolledProviderScope(
++          container: container,
++          child: MaterialApp(
++            home: Scaffold(
++              body: OverviewTab(
++                expanded: true,
++                onCreateTodo: () {},
++                onCreateEvent: () {},
++                onCreateNote: () {},
++              ),
++            ),
++          ),
++        ),
++      );
++      expect(find.text('正在加载日程…'), findsOneWidget);
++      repo.initialRead.complete();
++      await tester.pump();
++      await tester.pump();
++      expect(ids(container.read(overviewEventsProvider)), [
++        'all day',
++        'crossing',
++        for (var i = 1; i <= 6; i++) 'ended $i',
++        'still active',
++        'tomorrow',
++      ]);
++      expect(find.text('all day'), findsOneWidget);
++      expect(find.textContaining('已结束'), findsWidgets);
++
++      clock.value = dec(19);
++      await tester.pump(const Duration(seconds: 1));
++      await tester.pump();
++      expect(ids(container.read(overviewEventsProvider)), [
++        'still active',
++        'tomorrow',
++        'outside window',
++      ]);
++      expect(find.textContaining('进行中'), findsOneWidget);
++      expect(container.read(eventsForDateProvider(dec(18))), hasLength(9));
++
++      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
++      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
++      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
++      clock.value = dec(20, 3);
++      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
++      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
++      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
++      await tester.pump();
++      expect(container.read(localNowProvider), clock.value);
++      expect(ids(container.read(overviewEventsProvider)), ['outside window']);
++      container.dispose();
++      await tester.pumpWidget(const SizedBox.shrink());
++    },
++  );
++
++  test(
++    'Hive reopen preserves floating all-day and exact-midnight timed records',
++    () async {
++      final dir = Directory.systemTemp.createTempSync('trudido-event-dates-');
++      addTearDown(() async {
++        await Hive.close();
++        dir.deleteSync(recursive: true);
++      });
++      Hive.init(dir.path);
++      Hive.registerAdapter(EventAdapter());
++      var box = await Hive.openBox<Event>('event_dates_test');
++      final allDay = event(
++        'floating',
++        DateTime.utc(2026, 12, 18),
++        DateTime.utc(2026, 12, 18),
++      );
++      final midnight = event(
++        'midnight',
++        encodeTimedEventStart(dec(18), dec(19)),
++        dec(19),
++      );
++      for (final item in [allDay, midnight]) {
++        await box.put(item.id, item);
++      }
++      await box.close();
++      box = await Hive.openBox<Event>('event_dates_test');
++      expect(box.get(allDay.id)?.isAllDay, isTrue);
++      expect(box.get(midnight.id)?.isAllDay, isFalse);
++      expect(ids(eventsForLocalDate(box.values, dec(18))), [
++        'floating',
++        'midnight',
++      ]);
++      expect(eventsForLocalDate(box.values, dec(19)), isEmpty);
++    },
++  );
++}
