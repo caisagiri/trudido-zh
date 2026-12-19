@@ -1,8 +1,8 @@
-name: Trudido ZH 0.5
+name: Trudido ZH 0.5.1
 'on':
   push:
     branches: [main]
-    paths: ['.github/workflows/build.yml', 'v05.patch']
+    paths: ['.github/workflows/build.yml', 'v051.patch']
   workflow_dispatch:
 permissions:
   contents: read
@@ -46,12 +46,22 @@ jobs:
           RUN_V041
           git apply --check "$scratch/v041.patch"
           git apply "$scratch/v041.patch"
-      - name: Verify and apply V0.5 patch
+      - name: Verify and apply published V0.5 patch
         shell: bash
         run: |
-          printf '%s  %s\n' '2b699b7f4cd6fc7c80ebaa0351c56473c6f354f3f060313ca910b6dff0166487' v05.patch | sha256sum -c -
-          git apply --check v05.patch
-          git apply v05.patch
+          base=https://raw.githubusercontent.com/caisagiri/trudido-zh/398e48734fce2bd5ab5f6fb11a02efb232af59af
+          scratch=$(mktemp -d)
+          trap 'rm -rf "$scratch"' EXIT
+          curl -fsSL --retry 3 "$base/v05.patch" -o "$scratch/v05.patch"
+          printf '%s  %s\n' '2b699b7f4cd6fc7c80ebaa0351c56473c6f354f3f060313ca910b6dff0166487' "$scratch/v05.patch" | sha256sum -c -
+          git apply --check "$scratch/v05.patch"
+          git apply "$scratch/v05.patch"
+      - name: Verify and apply V0.5.1 patch
+        shell: bash
+        run: |
+          printf '%s  %s\n' 'd0af89fbf8e6344fd3d0e6a2ccd00ba07b99c6fe9823542b0e56817e569dbb24' v051.patch | sha256sum -c -
+          git apply --check v051.patch
+          git apply v051.patch
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
@@ -60,12 +70,12 @@ jobs:
         with:
           flutter-version: '3.44.9'
       - run: flutter pub get
-      - run: flutter test --no-pub test/v041_expanded_home_test.dart test/v05_*test.dart
+      - run: flutter test --no-pub test/v041_expanded_home_test.dart test/v05_*test.dart test/v051_*test.dart
       - run: flutter build apk --debug --flavor fdroid --target-platform android-arm64 --dart-define=IS_FDROID=true
       - uses: actions/upload-artifact@v6
         with:
-          name: Trudido-ZH-05
+          name: Trudido-ZH-051
           path: build/app/outputs/flutter-apk/app-fdroid-debug.apk
           if-no-files-found: error
           retention-days: 7
-# END-05
+# END-051
