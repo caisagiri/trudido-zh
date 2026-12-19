@@ -1,0 +1,2154 @@
+diff --git a/lib/main.dart b/lib/main.dart
+index 7e95448..08aaa4f 100644
+--- a/lib/main.dart
++++ b/lib/main.dart
+@@ -453,18 +453,23 @@ class _TodoAppState extends ConsumerState<TodoApp> with WidgetsBindingObserver {
+                 SystemChrome.setSystemUIOverlayStyle(overlayStyle);
+ 
+                 // Apply text scale factor with compact mode adjustment
+-                final mq = MediaQuery.of(context);
+                 final baseScale = ignoreSystem
+                     ? scale
+-                    : mq.textScaler.scale(1.0) * scale;
++                    : MediaQuery.textScalerOf(context).scale(1.0) * scale;
+ 
+                 // Apply compact mode text scale reduction if enabled
+                 final compactScale = ref.watch(compactTextScaleProvider);
+                 final effective = baseScale * compactScale;
+ 
+-                return MediaQuery(
+-                  data: mq.copyWith(textScaler: TextScaler.linear(effective)),
+-                  child: child ?? const SizedBox.shrink(),
++                // Inset changes still reach routes, but no longer rerun the
++                // app-level builder and its platform overlay style update.
++                return Builder(
++                  builder: (context) => MediaQuery(
++                    data: MediaQuery.of(context).copyWith(
++                      textScaler: TextScaler.linear(effective),
++                    ),
++                    child: child ?? const SizedBox.shrink(),
++                  ),
+                 );
+               },
+               home: const SystemNavigationBarHandler(child: AppBootstrap()),
+diff --git a/lib/screens/overview_tab.dart b/lib/screens/overview_tab.dart
+index 5391565..417d58e 100644
+--- a/lib/screens/overview_tab.dart
++++ b/lib/screens/overview_tab.dart
+@@ -709,7 +709,7 @@ class _ClockSection extends ConsumerWidget {
+     final colorScheme = theme.colorScheme;
+     final spacing = ref.watch(adaptiveSpacingProvider);
+     final preferences = ref.watch(preferencesStateProvider);
+-    final systemUse24Hour = MediaQuery.of(context).alwaysUse24HourFormat;
++    final systemUse24Hour = MediaQuery.alwaysUse24HourFormatOf(context);
+     final use24Hour = preferences.resolveUse24Hour(systemUse24Hour);
+     final timeStr = DateFormat(
+       use24Hour ? 'HH:mm' : 'ahh:mm',
+@@ -1128,7 +1128,7 @@ class _EventsSection extends ConsumerWidget {
+     final colorScheme = theme.colorScheme;
+     final spacing = ref.watch(adaptiveSpacingProvider);
+     final preferences = ref.watch(preferencesStateProvider);
+-    final systemUse24Hour = MediaQuery.of(context).alwaysUse24HourFormat;
++    final systemUse24Hour = MediaQuery.alwaysUse24HourFormatOf(context);
+     final use24Hour = preferences.resolveUse24Hour(systemUse24Hour);
+     final timeFormat = DateFormat(use24Hour ? 'HH:mm' : 'ahh:mm', 'zh_CN');
+     final dateFormat = DateFormat('M月d日', 'zh_CN');
+diff --git a/lib/screens/task_editor_screen.dart b/lib/screens/task_editor_screen.dart
+index a775200..692f992 100644
+--- a/lib/screens/task_editor_screen.dart
++++ b/lib/screens/task_editor_screen.dart
+@@ -14,6 +14,7 @@
+ // You should have received a copy of the GNU General Public License
+ // along with this program. If not, see <https://www.gnu.org/licenses/>.
+ 
++import 'package:flutter/foundation.dart';
+ import 'package:flutter/material.dart';
+ import 'package:trudido/utils/responsive_size.dart';
+ import 'package:flutter_riverpod/flutter_riverpod.dart';
+@@ -60,6 +61,44 @@ class _TaskEditorScreenState extends ConsumerState<TaskEditorScreen> {
+   late MentionTextEditingController _notesController;
+   late TextEditingController _tagsController;
+   final _formKey = GlobalKey<FormState>();
++  final _titleFieldKey = GlobalKey();
++  final _notesFieldKey = GlobalKey();
++  final _titleFocus = FocusNode();
++  final _notesFocus = FocusNode();
++  final _tagsFocus = FocusNode();
++  Animation<double>? _entryAnimation;
++  bool? _enteredExpanded;
++  bool _initialFocusHandled = false;
++  bool _guardDraft = false;
++  bool _confirmingDiscard = false;
++  late final Listenable _draftText;
++  late final String _initialTitle;
++  late final String _initialNotes;
++  late final Object _initialSchedule;
++  late String _initialFolderId;
++  bool _folderTouched = false;
++
++  Object get _schedule => (_dueDate, _startDate, _dueTime, _isMultiDay);
++
++  bool get _hasChanges {
++    final original = widget.todo;
++    return _initialTitle != _titleController.text ||
++        _initialNotes != _notesController.text ||
++        _tagsController.text.trim().isNotEmpty ||
++        _initialSchedule != _schedule ||
++        _initialFolderId != _selectedFolderId ||
++        (original?.priority ?? 'none') != _priority ||
++        original?.durationMinutes != _durationMinutes ||
++        !listEquals(original?.tags ?? const [], _tags) ||
++        !listEquals(
++          original?.reminderOffsetsMinutes ?? const [],
++          _reminderOffsetsMinutes,
++        ) ||
++        (original?.repeatType ?? 'none') != _repeatType ||
++        (original?.repeatInterval ?? 1) != _repeatInterval ||
++        !listEquals(original?.repeatDays ?? const [], _repeatDays) ||
++        original?.repeatEndDate != _repeatEndDate;
++  }
+ 
+   // Core task data
+   DateTime? _startDate;
+@@ -94,6 +133,16 @@ class _TaskEditorScreenState extends ConsumerState<TaskEditorScreen> {
+       text: widget.todo?.notes ?? '',
+     );
+     _tagsController = TextEditingController();
++    _initialTitle = _titleController.text;
++    _initialNotes = _notesController.text;
++    _draftText = Listenable.merge([
++      _titleController,
++      _notesController,
++      _tagsController,
++    ]);
++    for (final node in [_titleFocus, _notesFocus, _tagsFocus]) {
++      node.addListener(_onEditorFocus);
++    }
+     _notesController.onMentionTap = (mention) {
+       _mentionPopup?.hide();
+       MentionNavigator.navigateToMention(context, ref, mention);
+@@ -102,11 +151,17 @@ class _TaskEditorScreenState extends ConsumerState<TaskEditorScreen> {
+ 
+     // Initialize from existing todo if editing
+     if (widget.todo != null) {
+-      _startDate = widget.todo!.startDate;
+-      _dueDate = widget.todo!.dueDate;
+-      _isMultiDay = _startDate != null && _dueDate != null;
+-      if (_dueDate != null) {
+-        _dueTime = TimeOfDay.fromDateTime(_dueDate!);
++      final storedDue = widget.todo!.dueDate;
++      final storedStart = widget.todo!.startDate;
++      _isMultiDay = storedStart != null && storedDue != null;
++      // In the form, _dueDate anchors the range and _startDate is its end.
++      _dueDate = _isMultiDay ? storedStart : storedDue;
++      _startDate = _isMultiDay ? storedDue : null;
++      if (storedDue != null &&
++          (storedDue.hour != 0 ||
++              storedDue.minute != 0 ||
++              widget.todo!.durationMinutes != null)) {
++        _dueTime = TimeOfDay.fromDateTime(storedDue);
+       }
+       _durationMinutes = widget.todo!.durationMinutes;
+       _priority = widget.todo!.priority;
+@@ -131,20 +186,96 @@ class _TaskEditorScreenState extends ConsumerState<TaskEditorScreen> {
+       // Don't set _dueTime - let it stay null so user can choose
+     }
+ 
+-    _initializeFolderSelection();
++    _initialSchedule = _schedule;
++    _initialFolderId = _selectedFolderId = widget.todo?.folderId ?? '';
++    if (widget.todo == null) _initializeFolderSelection();
+   }
+ 
+   Future<void> _initializeFolderSelection() async {
+-    if (widget.todo?.folderId != null) {
+-      _selectedFolderId = widget.todo!.folderId!;
+-    } else {
+-      try {
+-        _selectedFolderId = await StorageService.getDefaultFolderId();
+-      } catch (e) {
+-        _selectedFolderId = '';
++    try {
++      final folderId = await StorageService.getDefaultFolderId();
++      if (!mounted || _folderTouched) return;
++      setState(() => _initialFolderId = _selectedFolderId = folderId);
++    } catch (_) {
++      // No default folder; the draft can still be edited and saved.
++    }
++  }
++
++  void _chooseFolder(String folderId) {
++    setState(() {
++      _folderTouched = true;
++      _selectedFolderId = folderId;
++    });
++  }
++
++  @override
++  void didChangeDependencies() {
++    super.didChangeDependencies();
++    final expanded = MediaQuery.sizeOf(context).width >= 600;
++    _guardDraft |= expanded;
++    if (_enteredExpanded != null) return;
++    _enteredExpanded = expanded;
++    if (!expanded || widget.todo != null) return;
++    _entryAnimation = ModalRoute.of(context)?.animation;
++    _entryAnimation?.addStatusListener(_onEntryStatus);
++    _queueInitialFocus();
++  }
++
++  void _onEntryStatus(AnimationStatus status) {
++    if (status == AnimationStatus.completed) _queueInitialFocus();
++  }
++
++  void _onEditorFocus() {
++    if (_titleFocus.hasFocus || _notesFocus.hasFocus || _tagsFocus.hasFocus) {
++      _initialFocusHandled = true;
++      _entryAnimation?.removeStatusListener(_onEntryStatus);
++    }
++  }
++
++  void _queueInitialFocus() {
++    WidgetsBinding.instance.addPostFrameCallback((_) {
++      // A Material route may initially report completed while it is offstage
++      // for transition setup. Recheck after the frame before taking focus.
++      if (!mounted ||
++          _initialFocusHandled ||
++          (_entryAnimation != null && !_entryAnimation!.isCompleted)) {
++        return;
++      }
++      _initialFocusHandled = true;
++      _entryAnimation?.removeStatusListener(_onEntryStatus);
++      if (ModalRoute.isCurrentOf(context) != false && !_confirmingDiscard) {
++        _titleFocus.requestFocus();
+       }
++    });
++  }
++
++  Future<void> _requestDiscard() async {
++    if (_isLoading || _confirmingDiscard) return;
++    if (!_hasChanges) {
++      Navigator.of(context).pop();
++      return;
+     }
+-    if (mounted) setState(() {});
++    _confirmingDiscard = true;
++    final discard = await showDialog<bool>(
++      context: context,
++      builder: (dialogContext) => AlertDialog(
++        title: const Text('放弃修改？'),
++        content: const Text('返回后，未保存的修改将丢失。'),
++        actions: [
++          TextButton(
++            onPressed: () => Navigator.pop(dialogContext, false),
++            child: const Text('继续编辑'),
++          ),
++          TextButton(
++            onPressed: () => Navigator.pop(dialogContext, true),
++            child: const Text('放弃修改'),
++          ),
++        ],
++      ),
++    );
++    if (!mounted) return;
++    _confirmingDiscard = false;
++    if (discard == true) Navigator.of(context).pop();
+   }
+ 
+   void _onNotesChanged() {
+@@ -194,6 +325,10 @@ class _TaskEditorScreenState extends ConsumerState<TaskEditorScreen> {
+ 
+   @override
+   void dispose() {
++    _entryAnimation?.removeStatusListener(_onEntryStatus);
++    _titleFocus.dispose();
++    _notesFocus.dispose();
++    _tagsFocus.dispose();
+     _notesController.removeListener(_onNotesChanged);
+     _mentionPopup?.hide();
+     _titleController.dispose();
+@@ -237,81 +372,567 @@ class _TaskEditorScreenState extends ConsumerState<TaskEditorScreen> {
+     final theme = Theme.of(context);
+     final colorScheme = theme.colorScheme;
+ 
+-    return Scaffold(
++    final expanded = MediaQuery.sizeOf(context).width >= 600;
++    final scaffold = Scaffold(
+       appBar: AppBar(
++        centerTitle: expanded ? true : null,
+         title: Text(widget.todo == null ? '新建待办' : '编辑待办'),
+         backgroundColor: colorScheme.surface,
+         foregroundColor: colorScheme.onSurface,
+         elevation: 0,
+         actions: [
+-          // Save button in app bar
+-          ExpressiveTextButton(
+-            onPressed: _isLoading ? null : _saveTodo,
+-            child: _isLoading
+-                ? SizedBox(
+-                    width: 16,
+-                    height: 16,
+-                    child: CircularProgressIndicator(
+-                      strokeWidth: 2,
+-                      valueColor: AlwaysStoppedAnimation<Color>(
+-                        colorScheme.primary,
++          if (expanded)
++            Padding(
++              padding: const EdgeInsets.only(right: 16),
++              child: FilledButton(
++                onPressed: _isLoading ? null : _saveTodo,
++                child: _isLoading
++                    ? const SizedBox.square(
++                        dimension: 16,
++                        child: CircularProgressIndicator(strokeWidth: 2),
++                      )
++                    : const Text('保存'),
++              ),
++            )
++          else ...[
++            ExpressiveTextButton(
++              onPressed: _isLoading ? null : _saveTodo,
++              child: _isLoading
++                  ? SizedBox(
++                      width: 16,
++                      height: 16,
++                      child: CircularProgressIndicator(
++                        strokeWidth: 2,
++                        valueColor: AlwaysStoppedAnimation<Color>(
++                          colorScheme.primary,
++                        ),
++                      ),
++                    )
++                  : Text(
++                      '保存',
++                      style: TextStyle(
++                        fontWeight: FontWeight.w600,
++                        color: colorScheme.primary,
+                       ),
+                     ),
+-                  )
+-                : Text(
+-                    '保存',
+-                    style: TextStyle(
+-                      fontWeight: FontWeight.w600,
+-                      color: colorScheme.primary,
+-                    ),
+-                  ),
+-          ),
+-          SpacingGap.gapH8,
++            ),
++            SpacingGap.gapH8,
++          ],
+         ],
+       ),
+       body: Form(
+         key: _formKey,
+-        child: SingleChildScrollView(
+-          padding: SpacingEdgeInsets.insets24,
+-          child: Column(
+-            crossAxisAlignment: CrossAxisAlignment.start,
+-            children: [
+-              // Title input
+-              _buildTitleInput(theme),
+-              SpacingGap.gapV24,
++        child: expanded
++            ? _buildExpandedEditor(theme, colorScheme)
++            : SingleChildScrollView(
++                padding: SpacingEdgeInsets.insets24,
++                child: Column(
++                  crossAxisAlignment: CrossAxisAlignment.start,
++                  children: [
++                    // Title input
++                    _buildTitleInput(),
++                    SpacingGap.gapV24,
+ 
+-              // Quick actions
+-              _buildQuickActions(theme, colorScheme),
+-              SpacingGap.gapV24,
++                    // Quick actions
++                    _buildQuickActions(theme, colorScheme),
++                    SpacingGap.gapV24,
++
++                    // Advanced options (always visible)
++                    _buildAdvancedOptions(theme, colorScheme),
++                  ],
++                ),
++              ),
++      ),
++    );
++    if (!_guardDraft) return scaffold;
++    return ListenableBuilder(
++      listenable: _draftText,
++      child: scaffold,
++      builder: (context, child) => PopScope(
++        canPop: !_isLoading && !_hasChanges,
++        onPopInvokedWithResult: (didPop, result) {
++          if (!didPop) _requestDiscard();
++        },
++        child: child!,
++      ),
++    );
++  }
++
++  Widget _buildTitleInput({bool expanded = false}) {
++    return KeyedSubtree(
++      key: const ValueKey('v06-task-title'),
++      child: TextFormField(
++        key: _titleFieldKey,
++        controller: _titleController,
++        focusNode: _titleFocus,
++        autofocus: _enteredExpanded == false && !_initialFocusHandled,
++        decoration: InputDecoration(
++          labelText: '待办标题',
++          hintText: '要做什么？',
++          filled: true,
++          fillColor: expanded ? Theme.of(context).colorScheme.surface : null,
++          border: OutlineInputBorder(borderRadius: BorderRadius.circular(16)),
++          prefixIcon: ScaledIcon(Icons.title),
++        ),
++        validator: (value) {
++          if (value == null || value.trim().isEmpty) {
++            return '请输入待办标题';
++          }
++          return null;
++        },
++        maxLines: expanded ? 2 : null,
++        minLines: expanded ? 1 : null,
++        textCapitalization: TextCapitalization.sentences,
++      ),
++    );
++  }
+ 
+-              // Advanced options (always visible)
+-              _buildAdvancedOptions(theme, colorScheme),
++  Widget _buildExpandedEditor(ThemeData theme, ColorScheme colors) {
++    final title = _buildTitleInput(expanded: true);
++    final panels = Row(
++      crossAxisAlignment: CrossAxisAlignment.stretch,
++      children: [
++        Expanded(
++          flex: 48,
++          child: _editorPanel(colors, 'left', [
++            _sectionHeading(theme, '备注', detail: '选填', inlineDetail: true),
++            const SizedBox(height: 8),
++            _buildNotesInput(expanded: true),
++            const SizedBox(height: 14),
++            _buildFolderSelection(theme, colors, expanded: true),
++            const Divider(height: 24),
++            _buildTagsSection(theme, colors, expanded: true),
++            if (widget.todo != null) ...[
++              const SizedBox(height: 8),
++              BacklinksSection(itemId: widget.todo!.id, itemType: 'task'),
+             ],
++          ]),
++        ),
++        const SizedBox(width: 14),
++        Expanded(
++          flex: 52,
++          child: _editorPanel(
++            colors,
++            'right',
++            _expandedSchedule(theme, colors),
+           ),
+         ),
++      ],
++    );
++    return SafeArea(
++      top: false,
++      child: Padding(
++        padding: const EdgeInsets.fromLTRB(16, 6, 16, 12),
++        child: LayoutBuilder(
++          builder: (context, constraints) {
++            const gap = SizedBox(height: 12);
++            // A short landscape window can shrink to less than the title
++            // field after opening the keyboard. Let it scroll in that case.
++            final minHeight = 132 * MediaQuery.textScalerOf(context).scale(1);
++            if (constraints.maxHeight < minHeight) {
++              return SingleChildScrollView(
++                child: Column(
++                  children: [
++                    title,
++                    gap,
++                    SizedBox(height: 200, child: panels),
++                  ],
++                ),
++              );
++            }
++            return Column(
++              children: [
++                title,
++                gap,
++                Expanded(child: panels),
++              ],
++            );
++          },
++        ),
+       ),
+     );
+   }
+ 
+-  Widget _buildTitleInput(ThemeData theme) {
+-    return TextFormField(
+-      controller: _titleController,
+-      autofocus: true,
+-      decoration: InputDecoration(
+-        labelText: '待办标题',
+-        hintText: '要做什么？',
+-        filled: true,
+-        border: OutlineInputBorder(borderRadius: BorderRadius.circular(16)),
+-        prefixIcon: ScaledIcon(Icons.title),
++  Widget _editorPanel(ColorScheme colors, String side, List<Widget> children) {
++    final radius = BorderRadius.circular(20);
++    return Material(
++      color: colors.surface,
++      shape: RoundedRectangleBorder(
++        borderRadius: radius,
++        side: BorderSide(color: colors.outlineVariant),
++      ),
++      clipBehavior: Clip.antiAlias,
++      child: SingleChildScrollView(
++        key: ValueKey('v06-task-$side'),
++        primary: false,
++        padding: const EdgeInsets.all(14),
++        child: Column(
++          crossAxisAlignment: CrossAxisAlignment.stretch,
++          children: children,
++        ),
+       ),
+-      validator: (value) {
+-        if (value == null || value.trim().isEmpty) {
+-          return '请输入待办标题';
+-        }
+-        return null;
+-      },
+-      maxLines: null,
+-      textCapitalization: TextCapitalization.sentences,
++    );
++  }
++
++  Widget _sectionHeading(
++    ThemeData theme,
++    String label, {
++    String? detail,
++    bool inlineDetail = false,
++  }) {
++    return Row(
++      crossAxisAlignment: CrossAxisAlignment.baseline,
++      textBaseline: TextBaseline.alphabetic,
++      children: [
++        Flexible(
++          child: Text(
++            label,
++            style: theme.textTheme.titleSmall?.copyWith(
++              fontWeight: FontWeight.w700,
++            ),
++          ),
++        ),
++        if (detail != null) ...[
++          const SizedBox(width: 8),
++          Expanded(
++            child: Text(
++              detail,
++              textAlign: inlineDetail ? TextAlign.start : TextAlign.end,
++              style: theme.textTheme.bodySmall?.copyWith(
++                color: inlineDetail
++                    ? theme.colorScheme.onSurfaceVariant
++                    : theme.colorScheme.primary,
++              ),
++            ),
++          ),
++        ],
++      ],
++    );
++  }
++
++  Widget _buildNotesInput({bool expanded = false}) {
++    return Listener(
++      onPointerUp: (_) => _notesController.notifyPointerUp(),
++      child: KeyedSubtree(
++        key: const ValueKey('v06-task-notes'),
++        child: TextFormField(
++          key: _notesFieldKey,
++          focusNode: _notesFocus,
++          controller: _notesController,
++          decoration: InputDecoration(
++            labelText: expanded ? null : '备注（选填）',
++            hintText: '添加详情，输入 @ 关联待办或笔记',
++            filled: true,
++            fillColor: expanded
++                ? Theme.of(context).colorScheme.surfaceContainerLow
++                : null,
++            border: OutlineInputBorder(
++              borderRadius: SpacingBorderRadius.lg,
++              borderSide: expanded ? BorderSide.none : const BorderSide(),
++            ),
++            prefixIcon: expanded ? null : ScaledIcon(Icons.notes_outlined),
++          ),
++          maxLines: expanded ? 5 : 3,
++          textCapitalization: TextCapitalization.sentences,
++        ),
++      ),
++    );
++  }
++
++  void _clearTime() => setState(() {
++    _dueTime = null;
++    _durationMinutes = null;
++  });
++
++  void _clearDate() {
++    _dueDate = null;
++    _dueTime = null;
++    _durationMinutes = null;
++    _startDate = null;
++    _isMultiDay = false;
++    _clearRepeat();
++    _reminderOffsetsMinutes = [];
++  }
++
++  void _clearRepeat() {
++    _repeatType = 'none';
++    _repeatInterval = 1;
++    _repeatDays = [];
++    _repeatEndDate = null;
++  }
++
++  void _setDate(DateTime date) {
++    setState(() {
++      if (DateUtils.isSameDay(_dueDate, date)) return;
++      _dueDate = DateUtils.dateOnly(date);
++      if (!_isMultiDay) {
++        _startDate = null;
++      } else if (_startDate != null &&
++          DateUtils.dateOnly(_startDate!).isBefore(_dueDate!)) {
++        // Keep a valid range rather than saving an end before the start.
++        _startDate = _dueDate;
++      }
++    });
++  }
++
++  DateTime? get _timedDue {
++    final date = _isMultiDay ? _startDate : _dueDate;
++    final time = _dueTime;
++    if (date == null || time == null) return null;
++    return DateTime(date.year, date.month, date.day, time.hour, time.minute);
++  }
++
++  String? _durationEndLabel() {
++    final start = _timedDue;
++    final duration = _durationMinutes;
++    if (start == null || duration == null) return null;
++    final end = start.add(Duration(minutes: duration));
++    final use24Hour = ref
++        .read(preferencesStateProvider)
++        .resolveUse24Hour(MediaQuery.alwaysUse24HourFormatOf(context));
++    final day = DateUtils.isSameDay(start, end)
++        ? ''
++        : '${end.month}月${end.day}日 ';
++    return '$day${DateFormatters.formatTime(end, use24Hour: use24Hour)} 结束';
++  }
++
++  String _expandedDateLabel(DateTime date) =>
++      '${date.month}月${date.day}日 周${'一二三四五六日'[date.weekday - 1]}';
++
++  List<Widget> _expandedSchedule(ThemeData theme, ColorScheme colors) {
++    final today = DateUtils.dateOnly(ref.read(clockProvider).now());
++    final tomorrow = DateUtils.addDaysToDate(today, 1);
++    final date = _dueDate;
++    final time = _dueTime;
++    final dateIndex = date == null
++        ? 0
++        : DateUtils.isSameDay(today, date)
++        ? 1
++        : DateUtils.isSameDay(tomorrow, date)
++        ? 2
++        : 3;
++    final timeIndex = time == null
++        ? -1
++        : time.minute != 0
++        ? 3
++        : switch (time.hour) {
++            9 => 0,
++            12 => 1,
++            18 => 2,
++            _ => 3,
++          };
++    final durationIndex = switch (_durationMinutes) {
++      null => -1,
++      30 => 0,
++      60 => 1,
++      120 => 2,
++      _ => 3,
++    };
++    const priorities = ['none', 'low', 'medium', 'high'];
++    return [
++      _sectionHeading(
++        theme,
++        _isMultiDay ? '起始日期' : '截止日期',
++        detail: date == null ? null : _expandedDateLabel(date),
++      ),
++      const SizedBox(height: 6),
++      _quickChoices(
++        colors,
++        const ['无日期', '今天', '明天', '自选'],
++        dateIndex,
++        [
++          () => setState(_clearDate),
++          () => _setDate(today),
++          () => _setDate(tomorrow),
++          _selectDueDate,
++        ],
++      ),
++      if (date != null) ...[
++        _optionRow(
++          '跨天',
++          _startDate == null ? '未设置' : '${_expandedDateLabel(_startDate!)} 结束',
++          _isMultiDay ? _selectRangeEnd : _toggleMultiDay,
++          onClear: _isMultiDay ? _toggleMultiDay : null,
++        ),
++        _sectionHeading(theme, '时间', detail: _getTimeLabel()),
++        const SizedBox(height: 6),
++        _quickChoices(
++          colors,
++          const ['09:00', '12:00', '18:00', '自选'],
++          timeIndex,
++          [
++            for (final hour in [9, 12, 18])
++              () => setState(() => _dueTime = TimeOfDay(hour: hour, minute: 0)),
++            _selectTime,
++          ],
++        ),
++        if (time != null) ...[
++          Align(
++            alignment: AlignmentDirectional.centerEnd,
++            child: TextButton(onPressed: _clearTime, child: const Text('清除时间')),
++          ),
++          _sectionHeading(theme, '时长', detail: _durationEndLabel()),
++          const SizedBox(height: 6),
++          _quickChoices(
++            colors,
++            const ['30分钟', '1小时', '2小时', '更多'],
++            durationIndex,
++            [
++              for (final minutes in [30, 60, 120])
++                () => setState(() => _durationMinutes = minutes),
++              _selectDuration,
++            ],
++          ),
++        ],
++      ],
++      const SizedBox(height: 12),
++      _sectionHeading(theme, '优先级'),
++      const SizedBox(height: 6),
++      _quickChoices(
++        colors,
++        const ['无', '低', '中', '高'],
++        priorities.indexOf(_priority),
++        [
++          for (final priority in priorities)
++            () => setState(() => _priority = priority),
++        ],
++      ),
++      const Divider(height: 18),
++      _optionRow(
++        '提醒',
++        _expandedReminderLabel(),
++        _showAddReminderDialog,
++        onClear: _reminderOffsetsMinutes.isEmpty
++            ? null
++            : () => setState(() => _reminderOffsetsMinutes = []),
++      ),
++      const Divider(height: 1),
++      _optionRow(
++        '重复',
++        _getRepeatLabel(),
++        date == null ? null : _showRepeatSelector,
++        onClear: _repeatType == 'none' ? null : () => setState(_clearRepeat),
++      ),
++    ];
++  }
++
++  String _expandedReminderLabel() {
++    final reminders = _reminderOffsetsMinutes;
++    if (reminders.length > 1) return _getReminderLabel();
++    if (reminders.isEmpty) {
++      return _dueDate != null && widget.todo == null ? '到期时（默认）' : '无提醒';
++    }
++    final minutes = reminders.single;
++    return minutes == 0 ? '到期时' : '提前 $minutes 分钟';
++  }
++
++  Widget _quickChoices(
++    ColorScheme colors,
++    List<String> labels,
++    int selected,
++    List<VoidCallback> actions,
++  ) {
++    return Material(
++      color: colors.surfaceContainerHighest,
++      borderRadius: BorderRadius.circular(12),
++      child: Padding(
++        padding: const EdgeInsets.all(2),
++        child: Row(
++          children: List.generate(labels.length, (i) {
++            final active = selected == i;
++            return Expanded(
++              child: Semantics(
++                selected: active,
++                button: true,
++                child: Material(
++                  color: active ? colors.primaryContainer : Colors.transparent,
++                  borderRadius: BorderRadius.circular(10),
++                  child: InkWell(
++                    borderRadius: BorderRadius.circular(10),
++                    onTap: actions[i],
++                    child: ConstrainedBox(
++                      constraints: const BoxConstraints(minHeight: 48),
++                      child: Center(
++                        child: Padding(
++                          padding: const EdgeInsets.symmetric(
++                            horizontal: 2,
++                            vertical: 4,
++                          ),
++                          child: Text(
++                            labels[i],
++                            textAlign: TextAlign.center,
++                            style: TextStyle(
++                              fontWeight: active
++                                  ? FontWeight.w700
++                                  : FontWeight.w400,
++                              color: active
++                                  ? colors.onPrimaryContainer
++                                  : colors.onSurfaceVariant,
++                            ),
++                          ),
++                        ),
++                      ),
++                    ),
++                  ),
++                ),
++              ),
++            );
++          }),
++        ),
++      ),
++    );
++  }
++
++  Widget _optionRow(
++    String title,
++    String detail,
++    VoidCallback? onTap, {
++    VoidCallback? onClear,
++  }) {
++    final theme = Theme.of(context);
++    final colors = theme.colorScheme;
++    return Row(
++      children: [
++        Expanded(
++          child: InkWell(
++            onTap: onTap,
++            borderRadius: BorderRadius.circular(10),
++            child: ConstrainedBox(
++              constraints: const BoxConstraints(minHeight: 48),
++              child: Row(
++                children: [
++                  Flexible(
++                    child: Text(
++                      title,
++                      style: theme.textTheme.titleSmall?.copyWith(
++                        fontWeight: FontWeight.w700,
++                      ),
++                    ),
++                  ),
++                  const SizedBox(width: 8),
++                  Expanded(
++                    flex: 3,
++                    child: Text(
++                      detail,
++                      textAlign: TextAlign.end,
++                      style: theme.textTheme.bodySmall?.copyWith(
++                        color: colors.onSurfaceVariant,
++                      ),
++                    ),
++                  ),
++                  if (onTap != null) const Icon(Icons.chevron_right, size: 20),
++                ],
++              ),
++            ),
++          ),
++        ),
++        if (onClear != null)
++          IconButton(
++            onPressed: onClear,
++            icon: const Icon(Icons.close),
++            tooltip: '清除$title',
++          ),
++      ],
+     );
+   }
+ 
+@@ -335,16 +956,7 @@ class _TaskEditorScreenState extends ConsumerState<TaskEditorScreen> {
+           onTap: _selectDueDate,
+           onClear: _dueDate != null
+               ? () => setState(() {
+-                  _dueDate = null;
+-                  _dueTime = null;
+-                  _durationMinutes = null;
+-                  _startDate = null;
+-                  _isMultiDay = false;
+-                  _repeatType = 'none';
+-                  _repeatInterval = 1;
+-                  _repeatDays = [];
+-                  _repeatEndDate = null;
+-                  _reminderOffsetsMinutes = [];
++                  _clearDate();
+                 })
+               : null,
+           theme: theme,
+@@ -361,12 +973,7 @@ class _TaskEditorScreenState extends ConsumerState<TaskEditorScreen> {
+                 : '跨天',
+             isSelected: _isMultiDay,
+             onTap: _toggleMultiDay,
+-            onClear: _isMultiDay
+-                ? () => setState(() {
+-                    _isMultiDay = false;
+-                    _startDate = null;
+-                  })
+-                : null,
++            onClear: _isMultiDay ? _toggleMultiDay : null,
+             theme: theme,
+             colorScheme: colorScheme,
+           ),
+@@ -411,7 +1018,8 @@ class _TaskEditorScreenState extends ConsumerState<TaskEditorScreen> {
+         // Priority selection
+         _buildQuickActionChip(
+           icon: _getPriorityIcon(_priority),
+-          label: '优先级：${const {'high':'高','medium':'中','low':'低','none':'无'}[_priority] ?? _priority}',
++          label:
++              '优先级：${const {'high': '高', 'medium': '中', 'low': '低', 'none': '无'}[_priority] ?? _priority}',
+           isSelected: _priority != 'none',
+           onTap: _showPrioritySelector,
+           onClear: _priority != 'none'
+@@ -481,7 +1089,7 @@ class _TaskEditorScreenState extends ConsumerState<TaskEditorScreen> {
+     } else {
+       final prefs = ref.read(preferencesStateProvider);
+       final use24Hour = prefs.resolveUse24Hour(
+-        MediaQuery.of(context).alwaysUse24HourFormat,
++        MediaQuery.alwaysUse24HourFormatOf(context),
+       );
+       return DateFormatters.formatTimeOfDay(
+         _dueTime!.hour,
+@@ -632,22 +1240,7 @@ class _TaskEditorScreenState extends ConsumerState<TaskEditorScreen> {
+         ),
+         SpacingGap.gapV16,
+ 
+-        // Notes input
+-        Listener(
+-          onPointerUp: (_) => _notesController.notifyPointerUp(),
+-          child: TextFormField(
+-            controller: _notesController,
+-            decoration: InputDecoration(
+-              labelText: '备注（选填）',
+-              hintText: '添加详情，输入 @ 关联待办或笔记',
+-              filled: true,
+-              border: OutlineInputBorder(borderRadius: SpacingBorderRadius.lg),
+-              prefixIcon: ScaledIcon(Icons.notes_outlined),
+-            ),
+-            maxLines: 3,
+-            textCapitalization: TextCapitalization.sentences,
+-          ),
+-        ),
++        _buildNotesInput(),
+         SpacingGap.gapV16,
+ 
+         // Backlinks (items that reference this task)
+@@ -664,7 +1257,11 @@ class _TaskEditorScreenState extends ConsumerState<TaskEditorScreen> {
+     );
+   }
+ 
+-  Widget _buildTagsSection(ThemeData theme, ColorScheme colorScheme) {
++  Widget _buildTagsSection(
++    ThemeData theme,
++    ColorScheme colorScheme, {
++    bool expanded = false,
++  }) {
+     return Column(
+       crossAxisAlignment: CrossAxisAlignment.start,
+       children: [
+@@ -677,16 +1274,23 @@ class _TaskEditorScreenState extends ConsumerState<TaskEditorScreen> {
+         ),
+         SpacingGap.gapV8,
+         TextField(
++          key: const ValueKey('v06-task-tags'),
+           controller: _tagsController,
++          focusNode: _tagsFocus,
+           decoration: InputDecoration(
+             hintText: '输入标签后按回车',
+-            prefixIcon: ScaledIcon(Icons.sell_outlined),
++            prefixIcon: expanded ? null : ScaledIcon(Icons.sell_outlined),
++            filled: expanded ? true : null,
++            fillColor: expanded ? colorScheme.surfaceContainerLow : null,
+             suffixIcon: ExpressiveIconButton(
+               icon: const Icon(Icons.add),
+               onPressed: () => _addTagsFromInput(_tagsController.text),
+               tooltip: '添加标签',
+             ),
+-            border: OutlineInputBorder(borderRadius: SpacingBorderRadius.lg),
++            border: OutlineInputBorder(
++              borderRadius: SpacingBorderRadius.lg,
++              borderSide: expanded ? BorderSide.none : const BorderSide(),
++            ),
+           ),
+           textInputAction: TextInputAction.done,
+           onSubmitted: _addTagsFromInput,
+@@ -710,7 +1314,11 @@ class _TaskEditorScreenState extends ConsumerState<TaskEditorScreen> {
+     );
+   }
+ 
+-  Widget _buildFolderSelection(ThemeData theme, ColorScheme colorScheme) {
++  Widget _buildFolderSelection(
++    ThemeData theme,
++    ColorScheme colorScheme, {
++    bool expanded = false,
++  }) {
+     return Consumer(
+       builder: (context, ref, child) {
+         final foldersAsync = ref.watch(folderNotifierProvider);
+@@ -730,6 +1338,7 @@ class _TaskEditorScreenState extends ConsumerState<TaskEditorScreen> {
+                 SpacingGap.gapV8,
+                 Wrap(
+                   spacing: 8,
++                  runSpacing: expanded ? 4 : 0,
+                   children: [
+                     // "None" option
+                     FilterChip(
+@@ -737,7 +1346,7 @@ class _TaskEditorScreenState extends ConsumerState<TaskEditorScreen> {
+                       selected: _selectedFolderId.isEmpty,
+                       onSelected: (selected) {
+                         if (selected) {
+-                          setState(() => _selectedFolderId = '');
++                          _chooseFolder('');
+                         }
+                       },
+                     ),
+@@ -757,13 +1366,23 @@ class _TaskEditorScreenState extends ConsumerState<TaskEditorScreen> {
+                               ),
+                             ),
+                             const SizedBox(width: 6),
+-                            Text(const {'Personal':'个人','Work':'工作','Shopping':'购物'}[folder.name] ?? folder.name),
++                            Flexible(
++                              child: Text(
++                                const {
++                                      'Personal': '个人',
++                                      'Work': '工作',
++                                      'Shopping': '购物',
++                                    }[folder.name] ??
++                                    folder.name,
++                                overflow: TextOverflow.ellipsis,
++                              ),
++                            ),
+                           ],
+                         ),
+                         selected: isSelected,
+                         onSelected: (selected) {
+                           if (selected) {
+-                            setState(() => _selectedFolderId = folder.id);
++                            _chooseFolder(folder.id);
+                           }
+                         },
+                       );
+@@ -792,6 +1411,7 @@ class _TaskEditorScreenState extends ConsumerState<TaskEditorScreen> {
+       builder: (context) => AddReminderDialog(
+         existingReminders: _reminderOffsetsMinutes,
+         onReminderAdded: (minutes) {
++          if (!mounted) return;
+           setState(() {
+             if (!_reminderOffsetsMinutes.contains(minutes)) {
+               _reminderOffsetsMinutes.add(minutes);
+@@ -809,7 +1429,7 @@ class _TaskEditorScreenState extends ConsumerState<TaskEditorScreen> {
+       builder: (context) => const CreateFolderDialog(),
+     );
+ 
+-    if (result == true) {
++    if (mounted && result == true) {
+       // Folder was created successfully, refresh the folder list
+       ref.read(folderNotifierProvider.notifier).loadFolders();
+     }
+@@ -853,7 +1473,7 @@ class _TaskEditorScreenState extends ConsumerState<TaskEditorScreen> {
+             return SafeArea(
+               child: Padding(
+                 padding: EdgeInsets.only(
+-                  bottom: MediaQuery.of(context).viewInsets.bottom,
++                  bottom: MediaQuery.viewInsetsOf(context).bottom,
+                 ),
+                 child: SingleChildScrollView(
+                   child: Column(
+@@ -932,13 +1552,23 @@ class _TaskEditorScreenState extends ConsumerState<TaskEditorScreen> {
+                             final firstDayOfWeek = ref
+                                 .read(preferencesStateProvider)
+                                 .firstDayOfWeek;
++                            final first = DateUtils.dateOnly(
++                              (_isMultiDay ? _startDate : _dueDate) ?? now,
++                            );
++                            final requested =
++                                _repeatEndDate ??
++                                DateUtils.addDaysToDate(now, 30);
++                            final initial = requested.isBefore(first)
++                                ? first
++                                : requested;
++                            final limit = DateUtils.addDaysToDate(now, 1825);
+                             final picked = await showDatePicker(
+                               context: context,
+-                              initialDate:
+-                                  _repeatEndDate ??
+-                                  now.add(const Duration(days: 30)),
+-                              firstDate: _dueDate ?? now,
+-                              lastDate: now.add(const Duration(days: 1825)),
++                              initialDate: initial,
++                              firstDate: first,
++                              lastDate: initial.isAfter(limit)
++                                  ? initial
++                                  : limit,
+                               helpText: '选择结束日期',
+                               builder: (context, child) {
+                                 return WeekStartOverride(
+@@ -947,7 +1577,7 @@ class _TaskEditorScreenState extends ConsumerState<TaskEditorScreen> {
+                                 );
+                               },
+                             );
+-                            if (picked != null) {
++                            if (mounted && context.mounted && picked != null) {
+                               setModalState(() => _repeatEndDate = picked);
+                               setState(() => _repeatEndDate = picked);
+                             }
+@@ -1171,9 +1801,9 @@ class _TaskEditorScreenState extends ConsumerState<TaskEditorScreen> {
+               padding: SpacingEdgeInsets.insets16,
+               child: Text(
+                 '选择优先级',
+-                style: Theme.of(context).textTheme.titleMedium?.copyWith(
+-                  fontWeight: FontWeight.w600,
+-                ),
++                style: Theme.of(
++                  context,
++                ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600),
+               ),
+             ),
+             const Divider(height: 1),
+@@ -1256,11 +1886,14 @@ class _TaskEditorScreenState extends ConsumerState<TaskEditorScreen> {
+     final now = ref.read(clockProvider).now();
+     final firstDayOfWeek = ref.read(preferencesStateProvider).firstDayOfWeek;
+ 
++    final today = DateUtils.dateOnly(now);
++    final initial = DateUtils.dateOnly(_dueDate ?? today);
++    final limit = DateUtils.addDaysToDate(today, 365);
+     final picked = await showDatePicker(
+       context: context,
+-      firstDate: now,
+-      lastDate: now.add(const Duration(days: 365)),
+-      initialDate: _dueDate ?? now,
++      firstDate: initial.isBefore(today) ? initial : today,
++      lastDate: initial.isAfter(limit) ? initial : limit,
++      initialDate: initial,
+       helpText: '选择截止日期',
+       builder: (context, child) {
+         return WeekStartOverride(
+@@ -1270,48 +1903,45 @@ class _TaskEditorScreenState extends ConsumerState<TaskEditorScreen> {
+       },
+     );
+ 
+-    if (picked != null) {
+-      setState(() {
+-        _dueDate = picked;
+-        if (!_isMultiDay) {
+-          _startDate = null;
+-        }
+-      });
++    if (mounted && picked != null) {
++      _setDate(picked);
+     }
+   }
+ 
+   Future<void> _toggleMultiDay() async {
+     if (_isMultiDay) {
+-      // Disable multi-day mode
+       setState(() {
++        _dueDate = _startDate ?? _dueDate;
+         _isMultiDay = false;
+         _startDate = null;
+       });
+     } else {
+-      // Enable multi-day mode - ask for end date
+-      final now = ref.read(clockProvider).now();
+-      final firstDayOfWeek = ref.read(preferencesStateProvider).firstDayOfWeek;
+-
+-      final picked = await showDatePicker(
+-        context: context,
+-        firstDate: _dueDate ?? now,
+-        lastDate: (_dueDate ?? now).add(const Duration(days: 365)),
+-        initialDate: _dueDate ?? now,
+-        helpText: '选择结束日期',
+-        builder: (context, child) {
+-          return WeekStartOverride(
+-            firstDayOfWeekIndex: firstDayOfWeek,
+-            child: child!,
+-          );
+-        },
+-      );
++      await _selectRangeEnd();
++    }
++  }
+ 
+-      if (picked != null) {
+-        setState(() {
+-          _startDate = picked;
+-          _isMultiDay = true;
+-        });
+-      }
++  Future<void> _selectRangeEnd() async {
++    final date = _dueDate;
++    if (date == null) return;
++    final firstDay = DateUtils.dateOnly(date);
++    final end = DateUtils.dateOnly(_startDate ?? date);
++    final initial = end.isBefore(firstDay) ? firstDay : end;
++    final limit = DateUtils.addDaysToDate(firstDay, 365);
++    final firstDayOfWeek = ref.read(preferencesStateProvider).firstDayOfWeek;
++    final picked = await showDatePicker(
++      context: context,
++      firstDate: firstDay,
++      lastDate: initial.isAfter(limit) ? initial : limit,
++      initialDate: initial,
++      helpText: '选择结束日期',
++      builder: (context, child) =>
++          WeekStartOverride(firstDayOfWeekIndex: firstDayOfWeek, child: child!),
++    );
++    if (mounted && picked != null) {
++      setState(() {
++        _startDate = picked;
++        _isMultiDay = true;
++      });
+     }
+   }
+ 
+@@ -1319,7 +1949,7 @@ class _TaskEditorScreenState extends ConsumerState<TaskEditorScreen> {
+     if (_dueDate == null) return;
+     final prefs = ref.read(preferencesStateProvider);
+     final use24Hour = prefs.resolveUse24Hour(
+-      MediaQuery.of(context).alwaysUse24HourFormat,
++      MediaQuery.alwaysUse24HourFormatOf(context),
+     );
+     final time = await showTimePicker(
+       context: context,
+@@ -1334,7 +1964,7 @@ class _TaskEditorScreenState extends ConsumerState<TaskEditorScreen> {
+         );
+       },
+     );
+-    if (time != null) {
++    if (mounted && time != null) {
+       setState(() => _dueTime = time);
+     }
+   }
+@@ -1355,23 +1985,14 @@ class _TaskEditorScreenState extends ConsumerState<TaskEditorScreen> {
+     };
+ 
+     // Calculate end times if we have a start time
+-    DateTime? startTime;
+-    if (_dueDate != null && _dueTime != null) {
+-      startTime = DateTime(
+-        _dueDate!.year,
+-        _dueDate!.month,
+-        _dueDate!.day,
+-        _dueTime!.hour,
+-        _dueTime!.minute,
+-      );
+-    }
++    final startTime = _timedDue;
+ 
+     await showEditorOptionSheet(
+       context: context,
+       builder: (context) {
+         final prefs = ref.read(preferencesStateProvider);
+         final use24Hour = prefs.resolveUse24Hour(
+-          MediaQuery.of(context).alwaysUse24HourFormat,
++          MediaQuery.alwaysUse24HourFormatOf(context),
+         );
+ 
+         return Column(
+@@ -1381,9 +2002,9 @@ class _TaskEditorScreenState extends ConsumerState<TaskEditorScreen> {
+               padding: const EdgeInsets.all(16),
+               child: Text(
+                 '时长',
+-                style: Theme.of(context).textTheme.titleMedium?.copyWith(
+-                  fontWeight: FontWeight.w600,
+-                ),
++                style: Theme.of(
++                  context,
++                ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600),
+               ),
+             ),
+             const Divider(height: 1),
+@@ -1452,7 +2073,7 @@ class _TaskEditorScreenState extends ConsumerState<TaskEditorScreen> {
+           _CustomDurationDialog(initialMinutes: _durationMinutes),
+     );
+ 
+-    if (result != null) {
++    if (mounted && result != null) {
+       setState(() => _durationMinutes = result);
+     }
+   }
+@@ -1483,7 +2104,7 @@ class _TaskEditorScreenState extends ConsumerState<TaskEditorScreen> {
+             _dueTime!.minute,
+           );
+         } else {
+-          finalDueDate = _startDate;
++          finalDueDate = DateUtils.dateOnly(_startDate!);
+         }
+       } else if (_dueDate != null) {
+         // Single day task
+@@ -1497,10 +2118,15 @@ class _TaskEditorScreenState extends ConsumerState<TaskEditorScreen> {
+             _dueTime!.minute,
+           );
+         } else {
+-          finalDueDate = _dueDate;
++          finalDueDate = DateUtils.dateOnly(_dueDate!);
+         }
+       }
+ 
++      if (_schedule == _initialSchedule && widget.todo != null) {
++        finalStartDate = widget.todo!.startDate;
++        finalDueDate = widget.todo!.dueDate;
++      }
++
+       // If creating a new task with a due date and no reminders set, use default [0]
+       final reminders =
+           _reminderOffsetsMinutes.isEmpty &&
+@@ -1532,6 +2158,8 @@ class _TaskEditorScreenState extends ConsumerState<TaskEditorScreen> {
+         parentRecurringTaskId: widget.todo?.parentRecurringTaskId,
+         sourceCalendarName: widget.todo?.sourceCalendarName,
+         sourceCalendarColor: widget.todo?.sourceCalendarColor,
++        isDeleted: widget.todo?.isDeleted ?? false,
++        deletedAt: widget.todo?.deletedAt,
+       );
+ 
+       final controller = ref.read(taskControllerProvider.notifier);
+diff --git a/lib/widgets/hybrid_todo_item.dart b/lib/widgets/hybrid_todo_item.dart
+index 1fde78e..5030775 100644
+--- a/lib/widgets/hybrid_todo_item.dart
++++ b/lib/widgets/hybrid_todo_item.dart
+@@ -211,7 +211,7 @@ class HybridTodoItem extends ConsumerWidget {
+         ? _buildDueDateChip(
+             context,
+             preferences.resolveUse24Hour(
+-              MediaQuery.of(context).alwaysUse24HourFormat,
++              MediaQuery.alwaysUse24HourFormatOf(context),
+             ),
+             spacing,
+           )
+diff --git a/test/v051_editor_option_picker_test.dart b/test/v051_editor_option_picker_test.dart
+index 91d5b2f..533ec67 100644
+--- a/test/v051_editor_option_picker_test.dart
++++ b/test/v051_editor_option_picker_test.dart
+@@ -62,6 +62,7 @@ Finder get _sheetScroll =>
+ 
+ Future<void> _tap(WidgetTester tester, Finder finder) async {
+   await tester.ensureVisible(finder);
++  await tester.pumpAndSettle();
+   await tester.tap(finder);
+   await tester.pumpAndSettle();
+   expect(tester.takeException(), isNull);
+@@ -152,7 +153,7 @@ void main() {
+     tester,
+   ) async {
+     await _pumpEditor(tester, editors['task']!, size: const Size(720, 390));
+-    await _tap(tester, find.byIcon(Icons.notifications_outlined));
++    await _tap(tester, find.text('提醒'));
+     final dialog = find.widgetWithText(AlertDialog, '添加提醒');
+     expect(dialog, findsOneWidget);
+     final custom = find.descendant(
+@@ -172,7 +173,7 @@ void main() {
+       ),
+     );
+     expect(dialog, findsNothing);
+-    expect(find.text('已设置 1 个提醒'), findsOneWidget);
++    expect(find.text('提前 17 分钟'), findsOneWidget);
+   });
+ 
+   for (final name in ['task', 'event']) {
+@@ -180,7 +181,10 @@ void main() {
+       tester,
+     ) async {
+       await _pumpEditor(tester, editors[name]!, size: const Size(720, 390));
+-      await _tap(tester, find.byIcon(Icons.repeat_outlined));
++      await _tap(
++        tester,
++        name == 'task' ? find.text('重复') : find.byIcon(Icons.repeat_outlined),
++      );
+       await _selectSheetOption(tester, find.text('自定义…'));
+       expect(_sheet, findsOneWidget);
+     });
+@@ -190,7 +194,13 @@ void main() {
+     testWidgets('${entry.key} priority choices fit a compact landscape', (
+       tester,
+     ) async {
+-      await _pumpEditor(tester, entry.value, size: const Size(720, 390));
++      // The expanded task editor sets priority directly; keep exercising the
++      // original priority sheet in a compact-height, narrow task window.
++      await _pumpEditor(
++        tester,
++        entry.value,
++        size: entry.key == 'task' ? const Size(560, 390) : const Size(720, 390),
++      );
+       await _tap(tester, find.text('优先级：无'));
+       await _selectSheetOption(tester, find.text('高'));
+       expect(find.text('优先级：高'), findsOneWidget);
+diff --git a/test/v06_task_editor_test.dart b/test/v06_task_editor_test.dart
+new file mode 100644
+index 0000000..c5100af
+--- /dev/null
++++ b/test/v06_task_editor_test.dart
+@@ -0,0 +1,745 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++
++import 'dart:async';
++import 'dart:io';
++
++import 'package:flutter/material.dart';
++import 'package:flutter/services.dart';
++import 'package:flutter_riverpod/flutter_riverpod.dart';
++import 'package:flutter_test/flutter_test.dart';
++import 'package:hive/hive.dart';
++import 'package:intl/date_symbol_data_local.dart';
++// Mock the platform interface so tests never touch the real documents folder.
++// ignore: depend_on_referenced_packages
++import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
++import 'package:shared_preferences/shared_preferences.dart';
++import 'package:trudido/models/folder.dart';
++import 'package:trudido/models/todo.dart';
++import 'package:trudido/providers/app_providers.dart';
++import 'package:trudido/providers/clock.dart';
++import 'package:trudido/screens/home_screen_actions.dart';
++import 'package:trudido/screens/task_editor_screen.dart';
++import 'package:trudido/services/folder_provider.dart';
++import 'package:trudido/services/storage_service.dart';
++
++const _wide = Size(680, 736);
++const _narrow = Size(360, 736);
++final _now = DateTime(2026, 12, 19, 8);
++const _host = 'V0.6 editor host';
++const _titleKey = ValueKey('v06-task-title');
++const _notesKey = ValueKey('v06-task-notes');
++const _tagsKey = ValueKey('v06-task-tags');
++const _leftKey = ValueKey('v06-task-left');
++const _rightKey = ValueKey('v06-task-right');
++
++Finder get _left => find.byKey(_leftKey);
++Finder get _right => find.byKey(_rightKey);
++Finder get _save => find.text('保存');
++Finder _field(Key key) => find.descendant(
++  of: find.byKey(key),
++  matching: find.byType(EditableText),
++  matchRoot: true,
++);
++Finder _rightText(String text) =>
++    find.descendant(of: _right, matching: find.text(text));
++
++class _TestDocuments extends PathProviderPlatform {
++  _TestDocuments(this.path);
++
++  final String path;
++
++  @override
++  Future<String?> getApplicationDocumentsPath() async => path;
++}
++
++class _Folders extends FolderNotifier {
++  @override
++  AsyncValue<List<Folder>> build() => AsyncData([
++    Folder(id: 'v06-work', name: 'Work', color: 0xff16a34a),
++    for (var index = 0; index < 5; index++)
++      Folder(id: 'v06-$index', name: '用于换行检查的分类 $index', color: 0xff2979ff),
++  ]);
++}
++
++class _EntryHost extends ConsumerStatefulWidget {
++  const _EntryHost();
++
++  @override
++  ConsumerState<_EntryHost> createState() => _EntryHostState();
++}
++
++class _EntryHostState extends ConsumerState<_EntryHost>
++    with HomeScreenActions<_EntryHost> {
++  @override
++  final searchController = TextEditingController();
++
++  @override
++  void dispose() {
++    searchController.dispose();
++    super.dispose();
++  }
++
++  @override
++  Widget build(BuildContext context) => Scaffold(
++    body: Column(
++      children: [
++        const Text(_host),
++        TextButton(
++          onPressed: () => showAddTaskDialog(useCalendarSelection: false),
++          child: const Text('首页入口'),
++        ),
++        TextButton(
++          onPressed: () => showAddTaskDialog(
++            initialDate: DateTime(2026, 12, 22),
++            useCalendarSelection: false,
++          ),
++          child: const Text('选中日入口'),
++        ),
++        TextButton(
++          onPressed: () => showAddTaskDialog(useCalendarSelection: false),
++          child: const Text('随时可做入口'),
++        ),
++      ],
++    ),
++  );
++}
++
++class _EditorRoutes extends NavigatorObserver {
++  Route<dynamic>? lastPush;
++
++  @override
++  void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) {
++    lastPush = route;
++  }
++
++  VoidCallback? onEditorPop;
++
++  @override
++  void didPop(Route<dynamic> route, Route<dynamic>? previousRoute) {
++    if (route.settings.name == '/task-editor') onEditorPop?.call();
++  }
++}
++
++class _Harness {
++  _Harness(this.tester);
++
++  final WidgetTester tester;
++  final _routes = _EditorRoutes();
++  late final ProviderContainer _container;
++
++  Future<void> mount({
++    Size size = _wide,
++    double textScale = 1,
++    Brightness brightness = Brightness.light,
++  }) async {
++    tester.view.devicePixelRatio = 1;
++    tester.view.physicalSize = size;
++    tester.view.padding = const FakeViewPadding(top: 28, bottom: 24);
++    tester.view.viewPadding = tester.view.padding;
++    addTearDown(tester.view.resetDevicePixelRatio);
++    addTearDown(tester.view.resetPhysicalSize);
++    addTearDown(tester.view.resetPadding);
++    addTearDown(tester.view.resetViewPadding);
++    addTearDown(tester.view.resetViewInsets);
++
++    _container = ProviderContainer(
++      overrides: [
++        clockProvider.overrideWithValue(FixedClock(_now)),
++        folderNotifierProvider.overrideWith(_Folders.new),
++      ],
++    );
++    addTearDown(_container.dispose);
++    final messenger = tester.binding.defaultBinaryMessenger;
++    for (final name in ['notifications', 'widget']) {
++      final channel = MethodChannel('com.trudido.app/$name');
++      messenger.setMockMethodCallHandler(channel, (_) async => true);
++      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
++    }
++
++    await tester.pumpWidget(
++      UncontrolledProviderScope(
++        container: _container,
++        child: MaterialApp(
++          navigatorObservers: [_routes],
++          theme: ThemeData(brightness: brightness),
++          builder: (context, child) => MediaQuery(
++            data: MediaQuery.of(context).copyWith(
++              textScaler: TextScaler.linear(textScale),
++              alwaysUse24HourFormat: true,
++            ),
++            child: child!,
++          ),
++          home: const _EntryHost(),
++        ),
++      ),
++    );
++  }
++
++  MaterialPageRoute<void> push(TaskEditorScreen editor) {
++    final route = MaterialPageRoute<void>(
++      settings: const RouteSettings(name: '/task-editor'),
++      builder: (_) => editor,
++    );
++    unawaited(_routes.navigator!.push(route));
++    return route;
++  }
++
++  Future<void> open([
++    TaskEditorScreen editor = const TaskEditorScreen(),
++  ]) async {
++    push(editor);
++    await tester.pumpAndSettle();
++  }
++
++  Future<void> back() async {
++    await tester.binding.handlePopRoute();
++    await tester.pumpAndSettle();
++  }
++
++  Future<void> resize(Size size) async {
++    tester.view.physicalSize = size;
++    await tester.pumpAndSettle();
++  }
++
++  Future<void> seed(Todo todo) async {
++    await tester.runAsync(() async {
++      await _container.read(taskRepositoryProvider).add(todo);
++      // Backlinks read tasksProvider on first edit build. Complete its Hive
++      // preload outside fake time so the subsequent save cannot race that I/O.
++      final loaded = Completer<void>();
++      final subscription = _container.listen(tasksProvider, (_, todos) {
++        if (!loaded.isCompleted && todos.any((task) => task.id == todo.id)) {
++          loaded.complete();
++        }
++      });
++      try {
++        await loaded.future.timeout(const Duration(seconds: 10));
++      } finally {
++        subscription.close();
++      }
++    });
++  }
++
++  Future<Todo> save(String title) async {
++    expect(_save.hitTestable(), findsOneWidget);
++    // Same real-I/O handshake as the V0.5.1 persistence tests: fake time does
++    // not make Hive writes complete. A picker/dialog pop cannot satisfy this.
++    final didPop = await tester.runAsync(() async {
++      final popped = Completer<void>();
++      _routes.onEditorPop = popped.complete;
++      try {
++        await tester.tap(_save);
++        await popped.future.timeout(const Duration(seconds: 10));
++        return true;
++      } finally {
++        _routes.onEditorPop = null;
++      }
++    });
++    if (didPop != true) fail('The editor did not close after saving $title');
++    await tester.pumpAndSettle();
++    expect(find.text(_host), findsOneWidget);
++    final record = _container
++        .read(taskRepositoryProvider)
++        .tasks
++        .singleWhere((task) => task.text == title);
++    final persisted = await tester.runAsync(
++      () => Hive.lazyBox<Todo>('todos').get(record.id),
++    );
++    expect(persisted, isNotNull);
++    expect(persisted!.text, title);
++    expect(persisted.id, record.id);
++    return persisted;
++  }
++}
++
++EditableText _editable(WidgetTester tester, Key key) =>
++    tester.widget<EditableText>(_field(key));
++
++Future<void> _tap(WidgetTester tester, Finder target) async {
++  await tester.ensureVisible(target);
++  await tester.pumpAndSettle();
++  expect(target.hitTestable(), findsOneWidget);
++  await tester.tap(target);
++  await tester.pumpAndSettle();
++  expect(tester.takeException(), isNull);
++}
++
++Future<void> _type(WidgetTester tester, Key key, String value) async {
++  final target = _field(key);
++  await tester.ensureVisible(target);
++  await tester.enterText(target, value);
++  await tester.pumpAndSettle();
++}
++
++void main() {
++  TestWidgetsFlutterBinding.ensureInitialized();
++
++  setUpAll(() async {
++    final directory = await Directory.systemTemp.createTemp('v06-task-editor-');
++    final platform = PathProviderPlatform.instance;
++    final deferred = StorageService.performDeferredSynchronously;
++    final logging = StorageService.enableLogging;
++    addTearDown(() async {
++      try {
++        await Hive.close();
++      } finally {
++        PathProviderPlatform.instance = platform;
++        StorageService.performDeferredSynchronously = deferred;
++        StorageService.enableLogging = logging;
++        await directory.delete(recursive: true);
++      }
++    });
++    PathProviderPlatform.instance = _TestDocuments(directory.path);
++    SharedPreferences.setMockInitialValues({});
++    StorageService.performDeferredSynchronously = true;
++    StorageService.enableLogging = false;
++    await initializeDateFormatting('zh_CN');
++    await StorageService.init();
++  });
++
++  setUp(StorageService.clearAllTodos);
++
++  testWidgets('680×736 shows both panes and accepts an undated title alone', (
++    tester,
++  ) async {
++    final editor = _Harness(tester);
++    await editor.mount();
++    await editor.open();
++
++    expect(find.text('新建待办').hitTestable(), findsOneWidget);
++    expect(find.text('待办标题'), findsOneWidget);
++    expect(
++      tester.getRect(_left).right,
++      lessThanOrEqualTo(tester.getRect(_right).left),
++    );
++    final titleRect = tester.getRect(find.byKey(_titleKey));
++    expect(titleRect.width, greaterThan(tester.getSize(_left).width));
++    expect(titleRect.width, greaterThan(tester.getSize(_right).width));
++    for (final date in ['无日期', '今天', '明天', '自选']) {
++      expect(_rightText(date).hitTestable(), findsOneWidget);
++    }
++    expect(_rightText('09:00'), findsNothing);
++    expect(_rightText('30分钟'), findsNothing);
++
++    await _type(tester, _titleKey, '  只填标题  ');
++    final saved = await editor.save('只填标题');
++    expect(saved.dueDate, isNull);
++    expect(saved.startDate, isNull);
++    expect(saved.durationMinutes, isNull);
++    expect(saved.priority, 'none');
++    expect(saved.notes, isNull);
++    expect(saved.tags, isEmpty);
++    expect(saved.reminderOffsetsMinutes, isEmpty);
++    expect(saved.repeatType, 'none');
++    expect(Hive.lazyBox<Todo>('todos').keys, [saved.id]);
++  });
++
++  for (final choice in [
++    (
++      date: '今天',
++      day: 19,
++      time: '09:00',
++      hour: 9,
++      duration: '30分钟',
++      minutes: 30,
++      end: '09:30',
++      label: '低',
++      priority: 'low',
++    ),
++    (
++      date: '明天',
++      day: 20,
++      time: '12:00',
++      hour: 12,
++      duration: '1小时',
++      minutes: 60,
++      end: '13:00',
++      label: '中',
++      priority: 'medium',
++    ),
++    (
++      date: '明天',
++      day: 20,
++      time: '18:00',
++      hour: 18,
++      duration: '2小时',
++      minutes: 120,
++      end: '20:00',
++      label: '高',
++      priority: 'high',
++    ),
++  ]) {
++    testWidgets(
++      '${choice.date}/${choice.time}/${choice.duration}/${choice.label} writes the existing model',
++      (tester) async {
++        final editor = _Harness(tester);
++        await editor.mount();
++        await editor.open();
++        const title = '快捷选项任务';
++        await _type(tester, _titleKey, title);
++        await _tap(tester, _rightText(choice.date));
++        await _tap(tester, _rightText(choice.time));
++        await _tap(tester, _rightText(choice.duration));
++        await _tap(tester, _rightText(choice.label));
++        final endSummary = find.descendant(
++          of: _right,
++          matching: find.textContaining(choice.end),
++        );
++        expect(endSummary, findsOneWidget);
++        expect(_rightText('重复').hitTestable(), findsOneWidget);
++
++        final saved = await editor.save(title);
++        // dueDate stores the chosen time, NOT the calculated end time.
++        expect(saved.dueDate, DateTime(2026, 12, choice.day, choice.hour));
++        expect(saved.startDate, isNull);
++        expect(saved.durationMinutes, choice.minutes);
++        expect(saved.priority, choice.priority);
++        expect(saved.reminderOffsetsMinutes, [0]);
++      },
++    );
++  }
++
++  testWidgets(
++    'calendar preset inherits the calendar day but does not set a time',
++    (tester) async {
++      final editor = _Harness(tester);
++      await editor.mount();
++      await editor.open(
++        TaskEditorScreen(presetDueDate: DateTime(2026, 12, 22, 16, 45)),
++      );
++      expect(_rightText('09:00').hitTestable(), findsOneWidget);
++      expect(_rightText('30分钟'), findsNothing);
++      await _type(tester, _titleKey, '日历传入日期');
++      final saved = await editor.save('日历传入日期');
++      expect(saved.dueDate, DateTime(2026, 12, 22));
++      expect(saved.durationMinutes, isNull);
++      expect(saved.reminderOffsetsMinutes, [0]);
++    },
++  );
++
++  testWidgets(
++    'existing time uses next-day duration math; clearing date resets dependents',
++    (tester) async {
++      final editor = _Harness(tester);
++      await editor.mount();
++      final original = Todo(
++        text: '原待办',
++        startDate: DateTime(2026, 12, 21),
++        dueDate: DateTime(2026, 12, 22, 23, 40),
++        durationMinutes: 15,
++        priority: 'high',
++        notes: '保留备注',
++        tags: ['保留标签'],
++        reminderOffsetsMinutes: [15],
++        repeatType: 'daily',
++        repeatInterval: 1,
++      );
++      await editor.seed(original);
++      await editor.open(TaskEditorScreen(todo: original));
++      expect(find.text('编辑待办').hitTestable(), findsOneWidget);
++      expect(_editable(tester, _titleKey).controller.text, original.text);
++      expect(_editable(tester, _notesKey).controller.text, original.notes);
++      expect(find.text('保留标签'), findsOneWidget);
++      expect(_rightText('23:40'), findsOneWidget);
++      await _tap(tester, _rightText('1小时'));
++      expect(
++        find.descendant(
++          of: _right,
++          matching: find.textContaining(RegExp(r'12月23日.*00:40')),
++        ),
++        findsOneWidget,
++      );
++      await _type(tester, _titleKey, '跨午夜时长');
++      final edited = await editor.save('跨午夜时长');
++      expect(edited.id, original.id);
++      expect(edited.dueDate, original.dueDate);
++      expect(edited.startDate, original.startDate);
++      expect(edited.durationMinutes, 60);
++      expect(edited.priority, original.priority);
++      expect(edited.notes, original.notes);
++      expect(edited.tags, original.tags);
++      expect(edited.reminderOffsetsMinutes, [15]);
++      expect(edited.repeatType, 'daily');
++
++      await editor.open(TaskEditorScreen(todo: edited));
++      await _tap(tester, _rightText('清除时间'));
++      expect(_rightText('09:00'), findsOneWidget);
++      expect(_rightText('1小时'), findsNothing);
++      final dateOnly = await editor.save('跨午夜时长');
++      expect(dateOnly.dueDate, DateTime(2026, 12, 22));
++      expect(dateOnly.durationMinutes, isNull);
++      expect(dateOnly.reminderOffsetsMinutes, [15]);
++      expect(dateOnly.repeatType, 'daily');
++
++      await editor.open(TaskEditorScreen(todo: dateOnly));
++      await _tap(tester, _rightText('无日期'));
++      expect(_rightText('09:00'), findsNothing);
++      expect(_rightText('1小时'), findsNothing);
++      await _tap(tester, _rightText('无'));
++      final cleared = await editor.save('跨午夜时长');
++      expect(cleared.id, original.id);
++      expect(cleared.dueDate, isNull);
++      expect(cleared.startDate, isNull);
++      expect(cleared.durationMinutes, isNull);
++      expect(cleared.reminderOffsetsMinutes, isEmpty);
++      expect(cleared.repeatType, 'none');
++      expect(cleared.priority, 'none');
++      expect(Hive.lazyBox<Todo>('todos').keys, [original.id]);
++    },
++  );
++
++  testWidgets('custom date and more durations still open the precise pickers', (
++    tester,
++  ) async {
++    final editor = _Harness(tester);
++    await editor.mount();
++    await editor.open();
++    await _tap(tester, _rightText('自选'));
++    final datePicker = find.byType(DatePickerDialog);
++    expect(datePicker, findsOneWidget);
++    await _tap(
++      tester,
++      find.descendant(of: datePicker, matching: find.text('23')),
++    );
++    await _tap(
++      tester,
++      find.descendant(of: datePicker, matching: find.text('确定')),
++    );
++    // The right pane contains date and time groups, in reading order.
++    await _tap(tester, _rightText('自选').last);
++    final timePicker = find.byType(TimePickerDialog);
++    expect(timePicker, findsOneWidget);
++    await _tap(
++      tester,
++      find.descendant(
++        of: timePicker,
++        matching: find.byIcon(Icons.keyboard_outlined),
++      ),
++    );
++    final timeFields = find.descendant(
++      of: timePicker,
++      matching: find.byType(TextField),
++    );
++    expect(timeFields, findsNWidgets(2));
++    await tester.enterText(timeFields.first, '16');
++    await tester.enterText(timeFields.last, '37');
++    await _tap(
++      tester,
++      find.descendant(of: timePicker, matching: find.text('OK')),
++    );
++    await _tap(tester, _rightText('更多'));
++    final sheet = find.byType(BottomSheet);
++    expect(sheet, findsOneWidget);
++    await _tap(
++      tester,
++      find.descendant(of: sheet, matching: find.textContaining('15 分钟')),
++    );
++    await _type(tester, _titleKey, '精确选项');
++    final saved = await editor.save('精确选项');
++    expect(saved.dueDate, DateTime(2026, 12, 23, 16, 37));
++    expect(saved.durationMinutes, 15);
++  });
++
++  testWidgets(
++    'new title waits for route completion; edit starts without the IME',
++    (tester) async {
++      final editor = _Harness(tester);
++      await editor.mount();
++      await tester.tap(find.text('首页入口'));
++      final route = editor._routes.lastPush! as TransitionRoute<Object?>;
++      await tester.pump();
++      await tester.pump(route.transitionDuration ~/ 2);
++      // Check the actual route status rather than assume a transition length.
++      expect(route.animation!.status, AnimationStatus.forward);
++      expect(_editable(tester, _titleKey).focusNode.hasFocus, isFalse);
++      expect(tester.testTextInput.isVisible, isFalse);
++      await tester.pumpAndSettle();
++      expect(route.animation!.status, AnimationStatus.completed);
++      expect(_editable(tester, _titleKey).focusNode.hasFocus, isTrue);
++      expect(tester.testTextInput.isVisible, isTrue);
++
++      await editor.back();
++      expect(find.text(_host), findsOneWidget);
++      expect(find.text('放弃修改'), findsNothing);
++
++      await editor.open(TaskEditorScreen(todo: Todo(text: '查看已有待办')));
++      expect(_editable(tester, _titleKey).focusNode.hasFocus, isFalse);
++      expect(tester.testTextInput.isVisible, isFalse);
++      await _tap(tester, _field(_notesKey));
++      expect(_editable(tester, _notesKey).focusNode.hasFocus, isTrue);
++      expect(tester.testTextInput.isVisible, isTrue);
++      await editor.back();
++      expect(find.text(_host), findsOneWidget);
++      expect(find.text('放弃修改'), findsNothing);
++    },
++  );
++
++  testWidgets(
++    'production creation helper forwards the day and keeps anytime undated',
++    (tester) async {
++      final editor = _Harness(tester);
++      await editor.mount();
++      await _tap(tester, find.text('选中日入口'));
++      expect(_rightText('12月22日 周二'), findsOneWidget);
++      expect(_rightText('全天'), findsOneWidget);
++      await editor.back();
++      await _tap(tester, find.text('随时可做入口'));
++      expect(_rightText('09:00'), findsNothing);
++      expect(_rightText('无日期').hitTestable(), findsOneWidget);
++    },
++  );
++
++  testWidgets(
++    'wrapped categories, tag add/remove, reminders and repeat persist',
++    (tester) async {
++      final editor = _Harness(tester);
++      await editor.mount();
++      await editor.open();
++      final work = find.widgetWithText(FilterChip, '工作');
++      expect(
++        tester.getTopLeft(find.text('新建分类')).dy,
++        greaterThan(tester.getTopLeft(find.text('工作')).dy),
++      );
++      await _tap(tester, work);
++      expect(tester.widget<FilterChip>(work).selected, isTrue);
++      await _tap(tester, find.text('新建分类'));
++      expect(find.widgetWithText(AlertDialog, '新建分类'), findsOneWidget);
++      await editor.back();
++      await _type(tester, _tagsKey, '保留, 删除');
++      await _tap(tester, find.byTooltip('添加标签'));
++      final remove = tester.widget<InputChip>(
++        find.widgetWithText(InputChip, '删除'),
++      );
++      remove.onDeleted!();
++      await tester.pumpAndSettle();
++      expect(find.widgetWithText(InputChip, '删除'), findsNothing);
++      await _tap(tester, _rightText('明天'));
++      await _tap(tester, _rightText('09:00'));
++      await _tap(tester, _rightText('提醒'));
++      final dialog = find.byType(AlertDialog);
++      await _tap(
++        tester,
++        find.descendant(of: dialog, matching: find.textContaining('15 分钟')),
++      );
++      await _tap(tester, _rightText('重复'));
++      await _tap(
++        tester,
++        find.descendant(
++          of: find.byType(BottomSheet),
++          matching: find.text('每天'),
++        ),
++      );
++      await _tap(
++        tester,
++        find.descendant(
++          of: find.byType(BottomSheet),
++          matching: find.text('完成'),
++        ),
++      );
++      await _type(tester, _titleKey, '完整待办');
++      final saved = await editor.save('完整待办');
++      expect(saved.folderId, 'v06-work');
++      expect(saved.tags, ['保留']);
++      expect(saved.reminderOffsetsMinutes, [15]);
++      expect(saved.repeatType, 'daily');
++    },
++  );
++
++  testWidgets('draft survives wide → narrow → wide and only exits on discard', (
++    tester,
++  ) async {
++    final editor = _Harness(tester);
++    await editor.mount();
++    await editor.open();
++    const title = '折叠保留标题';
++    const notes = '折叠保留备注\n第二行';
++    await _type(tester, _titleKey, title);
++    await _type(tester, _notesKey, notes);
++    await _type(tester, _tagsKey, '已添加标签');
++    await tester.testTextInput.receiveAction(TextInputAction.done);
++    await tester.pumpAndSettle();
++    expect(find.text('已添加标签'), findsOneWidget);
++    await _tap(tester, _rightText('明天'));
++    await _tap(tester, _rightText('09:00'));
++    await _tap(tester, _rightText('1小时'));
++    await _type(tester, _tagsKey, '还没提交的标签');
++    FocusManager.instance.primaryFocus?.unfocus();
++    await tester.pumpAndSettle();
++
++    await editor.resize(_narrow);
++    expect(_left, findsNothing);
++    expect(_right, findsNothing);
++    expect(find.text('新建待办').hitTestable(), findsOneWidget);
++    expect(find.text(title), findsOneWidget);
++    expect(tester.testTextInput.isVisible, isFalse);
++    await editor.resize(_wide);
++    expect(_left, findsOneWidget);
++    expect(_right, findsOneWidget);
++    expect(_editable(tester, _titleKey).controller.text, title);
++    expect(_editable(tester, _notesKey).controller.text, notes);
++    expect(_editable(tester, _tagsKey).controller.text, '还没提交的标签');
++    expect(find.text('已添加标签'), findsOneWidget);
++    expect(
++      find.descendant(of: _right, matching: find.textContaining('10:00')),
++      findsOneWidget,
++    );
++    expect(_editable(tester, _titleKey).focusNode.hasFocus, isFalse);
++    expect(tester.testTextInput.isVisible, isFalse);
++
++    await editor.back();
++    final confirmation = find.byType(AlertDialog);
++    final discard = find.descendant(
++      of: confirmation,
++      matching: find.text('放弃修改'),
++    );
++    expect(discard.hitTestable(), findsOneWidget);
++    await _tap(tester, find.text('继续编辑'));
++    expect(confirmation, findsNothing);
++    expect(find.text('新建待办'), findsOneWidget);
++    expect(_editable(tester, _notesKey).controller.text, notes);
++    await editor.back();
++    await _tap(tester, discard);
++    expect(find.text(_host), findsOneWidget);
++    expect(Hive.lazyBox<Todo>('todos').keys, isEmpty);
++  });
++
++  testWidgets(
++    'dark large-text editor keeps the focused input and Save above IME',
++    (tester) async {
++      final editor = _Harness(tester);
++      await editor.mount(brightness: Brightness.dark, textScale: 1.5);
++      await editor.open(
++        TaskEditorScreen(
++          todo: Todo(
++            text: '深色大字显示',
++            dueDate: DateTime(2026, 12, 22, 9),
++            durationMinutes: 60,
++            notes: List.filled(12, '长备注，折叠屏键盘收放时仍能继续输入。').join('\n'),
++          ),
++        ),
++      );
++      expect(Theme.of(tester.element(_right)).brightness, Brightness.dark);
++      expect(tester.takeException(), isNull);
++      await _tap(tester, _field(_notesKey));
++      tester.view.padding = const FakeViewPadding(top: 28);
++      tester.view.viewInsets = const FakeViewPadding(bottom: 320);
++      await tester.pumpAndSettle();
++      expect(tester.takeException(), isNull);
++      expect(_editable(tester, _notesKey).focusNode.hasFocus, isTrue);
++      expect(_field(_notesKey).hitTestable(), findsOneWidget);
++      expect(_save.hitTestable(), findsOneWidget);
++      expect(tester.getBottomRight(_save).dy, lessThan(_wide.height - 320));
++      tester.view.physicalSize = const Size(720, 390);
++      tester.view.viewInsets = const FakeViewPadding(bottom: 230);
++      await tester.pumpAndSettle();
++      expect(tester.takeException(), isNull);
++      expect(_save.hitTestable(), findsOneWidget);
++      expect(_editable(tester, _notesKey).controller.text, contains('长备注'));
++      tester.view.resetViewInsets();
++      tester.view.padding = tester.view.viewPadding;
++      await tester.pumpAndSettle();
++      expect(tester.takeException(), isNull);
++      expect(_save.hitTestable(), findsOneWidget);
++    },
++  );
++}

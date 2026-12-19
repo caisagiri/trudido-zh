@@ -1,0 +1,254 @@
+diff --git a/lib/widgets/expanded_agenda_sidebar.dart b/lib/widgets/expanded_agenda_sidebar.dart
+index 9df5084..df435d9 100644
+--- a/lib/widgets/expanded_agenda_sidebar.dart
++++ b/lib/widgets/expanded_agenda_sidebar.dart
+@@ -69,9 +69,9 @@ class ExpandedAgendaSidebar extends StatelessWidget {
+     final leading = (month.weekday - firstWeekday) % 7;
+     final daysInMonth = DateUtils.getDaysInMonth(month.year, month.month);
+     final weeks = (leading + daysInMonth + 6) ~/ 7;
+-    final eventColor = colors.primary;
+-    final todoColor = colors.tertiary;
+-    final outlineTodo = eventColor == todoColor;
++    final dark = theme.brightness == Brightness.dark;
++    final eventColor = dark ? const Color(0xFF69A1FF) : const Color(0xFF2979FF);
++    final todoColor = dark ? const Color(0xFF4ADE80) : const Color(0xFF16A34A);
+ 
+     void changeMonth(DateTime value) {
+       if (value.year < _minYear ||
+@@ -99,7 +99,7 @@ class ExpandedAgendaSidebar extends StatelessWidget {
+               );
+               final rowHeight = math.max(
+                 cellWidth.clamp(34.0, 42.0).toDouble(),
+-                dayExtent + 7,
++                dayExtent + 1 + _Dot.diameter,
+               );
+               return Column(
+                 mainAxisSize: MainAxisSize.min,
+@@ -170,7 +170,6 @@ class ExpandedAgendaSidebar extends StatelessWidget {
+                                       dayExtent,
+                                       eventColor,
+                                       todoColor,
+-                                      outlineTodo,
+                                       changeMonth,
+                                     ),
+                                   ),
+@@ -189,11 +188,7 @@ class ExpandedAgendaSidebar extends StatelessWidget {
+                       runSpacing: 4,
+                       children: [
+                         _LegendItem('日程', color: eventColor),
+-                        _LegendItem(
+-                          '有日期待办',
+-                          color: todoColor,
+-                          outlined: outlineTodo,
+-                        ),
++                        _LegendItem('未完成的有日期待办', color: todoColor),
+                       ],
+                     ),
+                   ),
+@@ -243,7 +238,6 @@ class ExpandedAgendaSidebar extends StatelessWidget {
+     double dayExtent,
+     Color eventColor,
+     Color todoColor,
+-    bool outlineTodo,
+     ValueChanged<DateTime> changeMonth,
+   ) {
+     // Calendar arithmetic rather than a Duration keeps dates aligned at DST changes.
+@@ -258,7 +252,6 @@ class ExpandedAgendaSidebar extends StatelessWidget {
+       isToday: DateUtils.isSameDay(date, today),
+       eventColor: hasEvents(date) ? eventColor : null,
+       todoColor: hasTodos(date) ? todoColor : null,
+-      outlineTodo: outlineTodo,
+       onTap: !canSelect
+           ? null
+           : () {
+@@ -452,7 +445,6 @@ class _CalendarDay extends StatelessWidget {
+     required this.isToday,
+     required this.eventColor,
+     required this.todoColor,
+-    required this.outlineTodo,
+     required this.onTap,
+   });
+ 
+@@ -463,7 +455,6 @@ class _CalendarDay extends StatelessWidget {
+   final bool isToday;
+   final Color? eventColor;
+   final Color? todoColor;
+-  final bool outlineTodo;
+   final VoidCallback? onTap;
+ 
+   @override
+@@ -536,15 +527,15 @@ class _CalendarDay extends StatelessWidget {
+                 ),
+                 const SizedBox(height: 1),
+                 SizedBox(
+-                  height: 4,
++                  height: _Dot.diameter,
+                   child: Row(
++                    textDirection: TextDirection.ltr,
+                     mainAxisSize: MainAxisSize.min,
+                     children: [
+                       if (eventColor case final color?) _Dot(color: color),
+                       if (eventColor != null && todoColor != null)
+                         const SizedBox(width: 2),
+-                      if (todoColor case final color?)
+-                        _Dot(color: color, outlined: outlineTodo),
++                      if (todoColor case final color?) _Dot(color: color),
+                     ],
+                   ),
+                 ),
+@@ -558,31 +549,26 @@ class _CalendarDay extends StatelessWidget {
+ }
+ 
+ class _Dot extends StatelessWidget {
+-  const _Dot({required this.color, this.outlined = false});
++  const _Dot({required this.color});
++
++  static const diameter = 6.0;
+ 
+   final Color color;
+-  final bool outlined;
+ 
+   @override
+   Widget build(BuildContext context) {
+     return DecoratedBox(
+-      decoration: ShapeDecoration(
+-        color: outlined ? null : color,
+-        shape: CircleBorder(
+-          side: outlined ? BorderSide(color: color) : BorderSide.none,
+-        ),
+-      ),
+-      child: const SizedBox.square(dimension: 4),
++      decoration: ShapeDecoration(color: color, shape: const CircleBorder()),
++      child: const SizedBox.square(dimension: diameter),
+     );
+   }
+ }
+ 
+ class _LegendItem extends StatelessWidget {
+-  const _LegendItem(this.label, {required this.color, this.outlined = false});
++  const _LegendItem(this.label, {required this.color});
+ 
+   final String label;
+   final Color color;
+-  final bool outlined;
+ 
+   @override
+   Widget build(BuildContext context) {
+@@ -590,7 +576,7 @@ class _LegendItem extends StatelessWidget {
+     return Row(
+       mainAxisSize: MainAxisSize.min,
+       children: [
+-        _Dot(color: color, outlined: outlined),
++        _Dot(color: color),
+         const SizedBox(width: 6),
+         Flexible(
+           child: Text(
+diff --git a/test/v05_expanded_agenda_sidebar_test.dart b/test/v05_expanded_agenda_sidebar_test.dart
+index e13170d..a21bb43 100644
+--- a/test/v05_expanded_agenda_sidebar_test.dart
++++ b/test/v05_expanded_agenda_sidebar_test.dart
+@@ -5,6 +5,48 @@ import 'package:trudido/widgets/expanded_agenda_sidebar.dart';
+ void main() {
+   Finder day(String label) => find.bySemanticsLabel(RegExp('^$label，'));
+ 
++  for (final dark in [false, true]) {
++    testWidgets('calendar and legend render matching 6dp dots (dark=$dark)', (
++      tester,
++    ) async {
++      await tester.pumpWidget(_Harness(dark: dark));
++      final markerDay = find.byWidgetPredicate(
++        (widget) =>
++            widget is Semantics &&
++            (widget.properties.label?.startsWith('2026年12月18日，') ?? false),
++      );
++      final blue = dark ? const Color(0xFF69A1FF) : const Color(0xFF2979FF);
++      final green = dark ? const Color(0xFF4ADE80) : const Color(0xFF16A34A);
++      Finder dot(Color color) => find.byWidgetPredicate((widget) {
++        if (widget is! DecoratedBox) return false;
++        final decoration = widget.decoration;
++        return decoration is ShapeDecoration &&
++            decoration.shape is CircleBorder &&
++            decoration.color == color;
++      });
++      final eventDot = find.descendant(of: markerDay, matching: dot(blue));
++      final todoDot = find.descendant(of: markerDay, matching: dot(green));
++      expect(eventDot, findsOneWidget);
++      expect(todoDot, findsOneWidget);
++      expect(
++        tester.getCenter(eventDot).dx,
++        lessThan(tester.getCenter(todoDot).dx),
++      );
++      expect(tester.getCenter(eventDot).dy, tester.getCenter(todoDot).dy);
++      for (final color in [blue, green]) {
++        expect(
++          dot(color),
++          findsNWidgets(2),
++        ); // one in the grid, one in the legend
++        for (final element in dot(color).evaluate()) {
++          expect((element.renderObject! as RenderBox).size, const Size(6, 6));
++        }
++      }
++      expect(find.text('未完成的有日期待办'), findsOneWidget);
++      expect(tester.takeException(), isNull);
++    });
++  }
++
+   testWidgets('month arrows and swipe do not select dates; today resets both', (
+     tester,
+   ) async {
+diff --git a/test/v05_expanded_agenda_tab_test.dart b/test/v05_expanded_agenda_tab_test.dart
+index 8f07c81..ccb2d11 100644
+--- a/test/v05_expanded_agenda_tab_test.dart
++++ b/test/v05_expanded_agenda_tab_test.dart
+@@ -58,10 +58,19 @@ void main() {
+     final task = Todo(text: '明天交稿', dueDate: tomorrow);
+     container.read(_todos.notifier).update([
+       task,
++      Todo(text: '明天跟进', dueDate: tomorrow),
+       Todo(text: '未定日期'),
+       Todo(text: '今天完成', dueDate: today, isCompleted: true),
+     ]);
+-    container.read(_events.notifier).update([ended]);
++    container.read(_events.notifier).update([
++      ended,
++      for (final hour in [9, 11])
++        Event(
++          text: '未来活动 $hour',
++          startDateTime: DateTime(2026, 12, 19, hour),
++          endDateTime: DateTime(2026, 12, 19, hour + 1),
++        ),
++    ]);
+     // Narrow calendar's saved date is independent of expanded selections.
+     container.read(selectedCalendarDateProvider.notifier).update(future);
+ 
+@@ -83,6 +92,30 @@ void main() {
+       ),
+     );
+     await tester.pumpAndSettle();
++    Finder markers(int day) => find.descendant(
++      of: find.byWidgetPredicate(
++        (widget) =>
++            widget is Semantics &&
++            (widget.properties.label?.startsWith('2026年12月$day日，') ?? false),
++      ),
++      matching: find.byWidgetPredicate(
++        (widget) =>
++            widget is DecoratedBox &&
++            widget.decoration is ShapeDecoration &&
++            (widget.decoration as ShapeDecoration).shape is CircleBorder,
++      ),
++    );
++    expect(markers(18), findsOneWidget); // event only
++    expect(
++      (tester.widget<DecoratedBox>(markers(18)).decoration as ShapeDecoration)
++          .color,
++      const Color(0xFF2979FF),
++    );
++    expect(
++      markers(19),
++      findsNWidgets(2),
++    ); // two records of each type, one dot each
++    expect(markers(20), findsNothing); // undated tasks don't mark any day
+     expect(find.text('上午会议'), findsOneWidget);
+     expect(find.text('已结束'), findsOneWidget);
+     final left = tester.getSize(find.byType(ExpandedAgendaSidebar)).width;
