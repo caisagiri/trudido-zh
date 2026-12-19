@@ -1,0 +1,1813 @@
+diff --git a/android/app/src/main/AndroidManifest.xml b/android/app/src/main/AndroidManifest.xml
+index c388d8dd8c924b35e98dc3e630c47db1150fff38..f2d13bfaf234c1f6709066956f22aa5ca05402ef 100644
+--- a/android/app/src/main/AndroidManifest.xml
++++ b/android/app/src/main/AndroidManifest.xml
+@@ -26,7 +26,7 @@
+     <uses-feature android:name="android.hardware.microphone" android:required="false" />
+     
+     <application
+-        android:label="Trudido 中文 0.5"
++        android:label="Trudido 中文 0.5.1"
+         android:name="${applicationName}"
+         android:icon="@mipmap/ic_launcher"
+         android:enableOnBackInvokedCallback="true">
+diff --git a/lib/controllers/event_controller.dart b/lib/controllers/event_controller.dart
+index b5d42547521c5f77af79c2cb4d56b8e9e44edf50..7757ed3b92825ff225299a99936984bd2a1ad145 100644
+--- a/lib/controllers/event_controller.dart
++++ b/lib/controllers/event_controller.dart
+@@ -43,29 +43,36 @@ class EventController extends Notifier<AsyncValue<void>> {
+   void _publishEvents() =>
+       ref.read(eventsProvider.notifier).publishRepositoryEvents();
+ 
+-  Future<void> add(Event event) async {
++  /// Returns whether local storage accepted the write. A later reminder or
++  /// calendar error must not cause the editor to retry a committed insert.
++  Future<bool> add(Event event) async {
+     debugPrint('[EventController] Adding event: "${event.text}"');
+     debugPrint(
+       '[EventController]   Start: ${event.startDateTime}, End: ${event.endDateTime}',
+     );
+     state = const AsyncLoading();
++    var persisted = false;
+     try {
+       await _ensureEventsLoaded();
+       await _repo.add(event);
++      persisted = true;
+       _publishEvents();
+       await _scheduleNotifications(event);
+       await _syncToCalendar(event);
+       state = const AsyncData(null);
+       debugPrint('[EventController] Event add complete');
++      return true;
+     } catch (e, st) {
+       debugPrint('[EventController] ERROR adding event: $e');
+       state = AsyncError(e, st);
++      return persisted;
+     }
+   }
+ 
+-  Future<void> update(Event updated) async {
++  Future<bool> update(Event updated) async {
+     debugPrint('[EventController] Updating event: "${updated.text}"');
+     state = const AsyncLoading();
++    var persisted = false;
+     try {
+       await _ensureEventsLoaded();
+       final existing = events.firstWhere(
+@@ -74,6 +81,7 @@ class EventController extends Notifier<AsyncValue<void>> {
+             throw const AppError(AppErrorType.notFound, 'Event not found'),
+       );
+       await _repo.update(updated);
++      persisted = true;
+       _publishEvents();
+       await _cancelNotifications(existing);
+       if (!updated.isCompleted) {
+@@ -82,9 +90,11 @@ class EventController extends Notifier<AsyncValue<void>> {
+       await _syncToCalendar(updated);
+       state = const AsyncData(null);
+       debugPrint('[EventController] Event update complete');
++      return true;
+     } catch (e, st) {
+       debugPrint('[EventController] ERROR updating event: $e');
+       state = AsyncError(e, st);
++      return persisted;
+     }
+   }
+ 
+diff --git a/lib/controllers/task_controller.dart b/lib/controllers/task_controller.dart
+index b984f9b8a0cd02a932b71b3ad17d182d74e1de52..4749c372bcaf5ee20fe3fba0ef43186956215830 100644
+--- a/lib/controllers/task_controller.dart
++++ b/lib/controllers/task_controller.dart
+@@ -44,29 +44,35 @@ class TaskController extends Notifier<AsyncValue<void>> {
+     await _widgetService.updateWidgetData(incomplete);
+   }
+ 
+-  Future<void> add(Todo todo) async {
++  /// Returns whether local storage accepted the write, independently of
++  /// refresh, notifications, and device-calendar side effects.
++  Future<bool> add(Todo todo) async {
+     debugPrint('[TaskController] Adding task: "${todo.text}"');
+     debugPrint('[TaskController]   Due date: ${todo.dueDate}');
+     debugPrint('[TaskController]   Reminders: ${todo.reminderOffsetsMinutes}');
+     state = const AsyncLoading();
++    var persisted = false;
+     try {
+       await _repo.add(todo);
++      persisted = true;
++      await ref.read(tasksProvider.notifier).refresh();
+       debugPrint(
+         '[TaskController] Task saved to repository, scheduling notifications...',
+       );
+       await _scheduleNotifications(todo);
+       await _syncToCalendar(todo);
+-      await ref.read(tasksProvider.notifier).refresh();
+       await _updateWidget();
+       state = const AsyncData(null);
+       debugPrint('[TaskController] Task add complete');
++      return true;
+     } catch (e, st) {
+       debugPrint('[TaskController] ERROR adding task: $e');
+       state = AsyncError(e, st);
++      return persisted;
+     }
+   }
+ 
+-  Future<void> update(Todo updated) async {
++  Future<bool> update(Todo updated) async {
+     debugPrint('[TaskController] Updating task: "${updated.text}"');
+     debugPrint('[TaskController]   Due date: ${updated.dueDate}');
+     debugPrint(
+@@ -74,15 +80,19 @@ class TaskController extends Notifier<AsyncValue<void>> {
+     );
+     debugPrint('[TaskController]   Completed: ${updated.isCompleted}');
+     state = const AsyncLoading();
++    var persisted = false;
+     try {
+-      final existing = tasks.firstWhere(
++      final repo = _repo;
++      if (!repo.isLoaded) await repo.load();
++      final existing = repo.tasks.firstWhere(
+         (t) => t.id == updated.id,
+         orElse: () =>
+             throw const AppError(AppErrorType.notFound, 'Task not found'),
+       );
+-      debugPrint('[TaskController] Canceling old notifications...');
++      await repo.update(updated);
++      persisted = true;
++      await ref.read(tasksProvider.notifier).refresh();
+       await _cancelNotifications(existing);
+-      await _repo.update(updated);
+       if (!updated.isCompleted) {
+         debugPrint(
+           '[TaskController] Task not completed, scheduling notifications...',
+@@ -94,13 +104,14 @@ class TaskController extends Notifier<AsyncValue<void>> {
+         );
+       }
+       await _syncToCalendar(updated);
+-      await ref.read(tasksProvider.notifier).refresh();
+       await _updateWidget();
+       state = const AsyncData(null);
+       debugPrint('[TaskController] Task update complete');
++      return true;
+     } catch (e, st) {
+       debugPrint('[TaskController] ERROR updating task: $e');
+       state = AsyncError(e, st);
++      return persisted;
+     }
+   }
+ 
+diff --git a/lib/screens/event_editor_screen.dart b/lib/screens/event_editor_screen.dart
+index cd904c2d5900aa4644db4e6f67f1eebec532e1a6..c1f3e9af736f74fe67e2d9065bcf53281fdfb21c 100644
+--- a/lib/screens/event_editor_screen.dart
++++ b/lib/screens/event_editor_screen.dart
+@@ -18,6 +18,7 @@ import 'package:flutter/material.dart';
+ import 'package:trudido/utils/responsive_size.dart';
+ import 'package:flutter_riverpod/flutter_riverpod.dart';
+ import '../models/event.dart';
++import '../controllers/event_controller.dart';
+ import '../services/storage_service.dart';
+ import '../services/folder_provider.dart';
+ import '../providers/clock.dart';
+@@ -28,6 +29,7 @@ import '../widgets/mention_autocomplete_popup.dart';
+ import '../widgets/mention_text.dart';
+ import '../widgets/backlinks_section.dart';
+ import '../utils/date_formatters.dart';
++import '../widgets/editor_option_sheet.dart';
+ import '../utils/local_event_dates.dart';
+ import '../utils/week_start_utils.dart';
+ import '../utils/mention_parser.dart';
+@@ -41,14 +43,12 @@ import '../services/ics_export_service.dart';
+ /// Full-screen Material Design 3 interface
+ class EventEditorScreen extends ConsumerStatefulWidget {
+   final Event? event;
+-  final Function(Event) onSave;
+   final DateTime? presetDate;
+   final String? presetTitle;
+ 
+   const EventEditorScreen({
+     super.key,
+     this.event,
+-    required this.onSave,
+     this.presetDate,
+     this.presetTitle,
+   });
+@@ -874,55 +874,53 @@ class _EventEditorScreenState extends ConsumerState<EventEditorScreen> {
+   void _showPrioritySelector() {
+     final colorScheme = Theme.of(context).colorScheme;
+ 
+-    showModalBottomSheet(
++    showEditorOptionSheet(
+       context: context,
+       showDragHandle: true,
+       builder: (BuildContext context) {
+-        return SafeArea(
+-          child: Column(
+-            mainAxisSize: MainAxisSize.min,
+-            children: [
+-              Padding(
+-                padding: SpacingEdgeInsets.insets16,
+-                child: Text(
+-                  '选择优先级',
+-                  style: Theme.of(context).textTheme.titleMedium?.copyWith(
+-                    fontWeight: FontWeight.w600,
+-                  ),
++        return Column(
++          mainAxisSize: MainAxisSize.min,
++          children: [
++            Padding(
++              padding: SpacingEdgeInsets.insets16,
++              child: Text(
++                '选择优先级',
++                style: Theme.of(context).textTheme.titleMedium?.copyWith(
++                  fontWeight: FontWeight.w600,
+                 ),
+               ),
+-              const Divider(height: 1),
+-              _buildPriorityOption(
+-                'none',
+-                '无',
+-                Icons.radio_button_unchecked,
+-                colorScheme.surfaceContainerHighest,
+-                colorScheme.onSurface,
+-              ),
+-              _buildPriorityOption(
+-                'low',
+-                '低',
+-                Icons.keyboard_arrow_down,
+-                colorScheme.tertiaryContainer,
+-                colorScheme.onTertiaryContainer,
+-              ),
+-              _buildPriorityOption(
+-                'medium',
+-                '中',
+-                Icons.remove,
+-                colorScheme.secondaryContainer,
+-                colorScheme.onSecondaryContainer,
+-              ),
+-              _buildPriorityOption(
+-                'high',
+-                '高',
+-                Icons.keyboard_arrow_up,
+-                colorScheme.errorContainer,
+-                colorScheme.onErrorContainer,
+-              ),
+-              SpacingGap.gapV8,
+-            ],
+-          ),
++            ),
++            const Divider(height: 1),
++            _buildPriorityOption(
++              'none',
++              '无',
++              Icons.radio_button_unchecked,
++              colorScheme.surfaceContainerHighest,
++              colorScheme.onSurface,
++            ),
++            _buildPriorityOption(
++              'low',
++              '低',
++              Icons.keyboard_arrow_down,
++              colorScheme.tertiaryContainer,
++              colorScheme.onTertiaryContainer,
++            ),
++            _buildPriorityOption(
++              'medium',
++              '中',
++              Icons.remove,
++              colorScheme.secondaryContainer,
++              colorScheme.onSecondaryContainer,
++            ),
++            _buildPriorityOption(
++              'high',
++              '高',
++              Icons.keyboard_arrow_up,
++              colorScheme.errorContainer,
++              colorScheme.onErrorContainer,
++            ),
++            SpacingGap.gapV8,
++          ],
+         );
+       },
+     );
+@@ -1376,7 +1374,7 @@ class _EventEditorScreenState extends ConsumerState<EventEditorScreen> {
+   // --- Save ---
+ 
+   Future<void> _saveEvent() async {
+-    if (!_formKey.currentState!.validate()) return;
++    if (_isLoading || !_formKey.currentState!.validate()) return;
+ 
+     setState(() => _isLoading = true);
+ 
+@@ -1437,7 +1435,7 @@ class _EventEditorScreenState extends ConsumerState<EventEditorScreen> {
+           : _reminderOffsetsMinutes;
+ 
+       final event = Event(
+-        id: widget.event?.id ?? now.millisecondsSinceEpoch.toString(),
++        id: widget.event?.id,
+         text: _titleController.text.trim(),
+         notes: _notesController.toStorageText().trim().isEmpty
+             ? null
+@@ -1458,12 +1456,18 @@ class _EventEditorScreenState extends ConsumerState<EventEditorScreen> {
+         isCompleted: widget.event?.isCompleted ?? false,
+         createdAt: widget.event?.createdAt ?? now,
+         completedAt: widget.event?.completedAt,
++        sourceCalendarName: widget.event?.sourceCalendarName,
++        sourceCalendarColor: widget.event?.sourceCalendarColor,
+         uid: widget.event?.uid ?? '',
+         color: widget.event?.color,
+         parentRecurringEventId: widget.event?.parentRecurringEventId,
+       );
+ 
+-      widget.onSave(event);
++      final controller = ref.read(eventControllerProvider.notifier);
++      final saved = widget.event == null
++          ? await controller.add(event)
++          : await controller.update(event);
++      if (!saved) throw StateError('未能写入本地存储，请重试');
+ 
+       if (mounted) {
+         Navigator.of(context).pop();
+diff --git a/lib/screens/home_screen_actions.dart b/lib/screens/home_screen_actions.dart
+index de6b0f36fda66125cd236fac3b0cbcd745f743a8..1c0f90406fd817317d3626c25382655232e93317 100644
+--- a/lib/screens/home_screen_actions.dart
++++ b/lib/screens/home_screen_actions.dart
+@@ -64,9 +64,6 @@ mixin HomeScreenActions<T extends ConsumerStatefulWidget> on ConsumerState<T> {
+       TaskEditorScreen(
+         presetDueDate: preset,
+         presetTitle: presetTitle,
+-        onSave: (todo) {
+-          ref.read(taskControllerProvider.notifier).add(todo);
+-        },
+       ),
+     );
+   }
+@@ -77,9 +74,6 @@ mixin HomeScreenActions<T extends ConsumerStatefulWidget> on ConsumerState<T> {
+       context,
+       TaskEditorScreen(
+         todo: task,
+-        onSave: (updatedTodo) {
+-          ref.read(taskControllerProvider.notifier).update(updatedTodo);
+-        },
+       ),
+     );
+   }
+@@ -102,9 +96,6 @@ mixin HomeScreenActions<T extends ConsumerStatefulWidget> on ConsumerState<T> {
+       EventEditorScreen(
+         presetDate: preset,
+         presetTitle: presetTitle,
+-        onSave: (event) {
+-          ref.read(eventControllerProvider.notifier).add(event);
+-        },
+       ),
+     );
+   }
+@@ -115,9 +106,6 @@ mixin HomeScreenActions<T extends ConsumerStatefulWidget> on ConsumerState<T> {
+       context,
+       EventEditorScreen(
+         event: event,
+-        onSave: (updatedEvent) {
+-          ref.read(eventControllerProvider.notifier).update(updatedEvent);
+-        },
+       ),
+     );
+   }
+diff --git a/lib/screens/overview_tab.dart b/lib/screens/overview_tab.dart
+index 9fd58b97f228a59a62a65cf754225c115c3e385b..53915657042517706123a086c62da03273140878 100644
+--- a/lib/screens/overview_tab.dart
++++ b/lib/screens/overview_tab.dart
+@@ -22,7 +22,6 @@ import 'package:flutter_staggered_grid_view/flutter_staggered_grid_view.dart';
+ import 'package:intl/intl.dart';
+ 
+ import '../controllers/task_controller.dart';
+-import '../controllers/event_controller.dart';
+ import '../controllers/notes_controller.dart';
+ import '../providers/app_providers.dart';
+ import '../models/folder.dart';
+@@ -1090,9 +1089,6 @@ class _TodosSection extends ConsumerWidget {
+                     context,
+                     TaskEditorScreen(
+                       todo: todo,
+-                      onSave: (updated) => ref
+-                          .read(taskControllerProvider.notifier)
+-                          .update(updated),
+                     ),
+                   );
+                 },
+@@ -1208,9 +1204,6 @@ class _EventsSection extends ConsumerWidget {
+                       context,
+                       EventEditorScreen(
+                         event: eventSeriesSource(ref.read(eventsProvider), event),
+-                        onSave: (updated) => ref
+-                            .read(eventControllerProvider.notifier)
+-                            .update(updated),
+                       ),
+                     );
+                   },
+diff --git a/lib/screens/task_editor_screen.dart b/lib/screens/task_editor_screen.dart
+index 136f6399b8b355c3e375bb110e558c8ab8ed95b2..a775200c7f87dfcad906f03055844e7fd752508f 100644
+--- a/lib/screens/task_editor_screen.dart
++++ b/lib/screens/task_editor_screen.dart
+@@ -18,6 +18,7 @@ import 'package:flutter/material.dart';
+ import 'package:trudido/utils/responsive_size.dart';
+ import 'package:flutter_riverpod/flutter_riverpod.dart';
+ import '../models/todo.dart';
++import '../controllers/task_controller.dart';
+ import '../services/storage_service.dart';
+ import '../services/folder_provider.dart';
+ import '../providers/clock.dart';
+@@ -28,6 +29,7 @@ import '../widgets/mention_autocomplete_popup.dart';
+ import '../widgets/mention_text.dart';
+ import '../widgets/backlinks_section.dart';
+ import '../utils/date_formatters.dart';
++import '../widgets/editor_option_sheet.dart';
+ import '../utils/week_start_utils.dart';
+ import '../utils/mention_parser.dart';
+ import '../utils/mention_navigator.dart';
+@@ -39,14 +41,12 @@ import '../widgets/common/common.dart';
+ /// Full-screen Material Design 3 interface
+ class TaskEditorScreen extends ConsumerStatefulWidget {
+   final Todo? todo;
+-  final Function(Todo) onSave;
+   final DateTime? presetDueDate;
+   final String? presetTitle;
+ 
+   const TaskEditorScreen({
+     super.key,
+     this.todo,
+-    required this.onSave,
+     this.presetDueDate,
+     this.presetTitle,
+   });
+@@ -1159,59 +1159,57 @@ class _TaskEditorScreenState extends ConsumerState<TaskEditorScreen> {
+   void _showPrioritySelector() {
+     final colorScheme = Theme.of(context).colorScheme;
+ 
+-    showModalBottomSheet(
++    showEditorOptionSheet(
+       context: context,
+       showDragHandle: true,
+       builder: (BuildContext context) {
+-        return SafeArea(
+-          child: Column(
+-            mainAxisSize: MainAxisSize.min,
+-            children: [
+-              // Header
+-              Padding(
+-                padding: SpacingEdgeInsets.insets16,
+-                child: Text(
+-                  '选择优先级',
+-                  style: Theme.of(context).textTheme.titleMedium?.copyWith(
+-                    fontWeight: FontWeight.w600,
+-                  ),
++        return Column(
++          mainAxisSize: MainAxisSize.min,
++          children: [
++            // Header
++            Padding(
++              padding: SpacingEdgeInsets.insets16,
++              child: Text(
++                '选择优先级',
++                style: Theme.of(context).textTheme.titleMedium?.copyWith(
++                  fontWeight: FontWeight.w600,
+                 ),
+               ),
+-              const Divider(height: 1),
+-
+-              // Priority options
+-              _buildPriorityOption(
+-                'none',
+-                '无',
+-                Icons.radio_button_unchecked,
+-                colorScheme.surfaceContainerHighest,
+-                colorScheme.onSurface,
+-              ),
+-              _buildPriorityOption(
+-                'low',
+-                '低',
+-                Icons.keyboard_arrow_down,
+-                colorScheme.tertiaryContainer,
+-                colorScheme.onTertiaryContainer,
+-              ),
+-              _buildPriorityOption(
+-                'medium',
+-                '中',
+-                Icons.remove,
+-                colorScheme.secondaryContainer,
+-                colorScheme.onSecondaryContainer,
+-              ),
+-              _buildPriorityOption(
+-                'high',
+-                '高',
+-                Icons.keyboard_arrow_up,
+-                colorScheme.errorContainer,
+-                colorScheme.onErrorContainer,
+-              ),
++            ),
++            const Divider(height: 1),
++
++            // Priority options
++            _buildPriorityOption(
++              'none',
++              '无',
++              Icons.radio_button_unchecked,
++              colorScheme.surfaceContainerHighest,
++              colorScheme.onSurface,
++            ),
++            _buildPriorityOption(
++              'low',
++              '低',
++              Icons.keyboard_arrow_down,
++              colorScheme.tertiaryContainer,
++              colorScheme.onTertiaryContainer,
++            ),
++            _buildPriorityOption(
++              'medium',
++              '中',
++              Icons.remove,
++              colorScheme.secondaryContainer,
++              colorScheme.onSecondaryContainer,
++            ),
++            _buildPriorityOption(
++              'high',
++              '高',
++              Icons.keyboard_arrow_up,
++              colorScheme.errorContainer,
++              colorScheme.onErrorContainer,
++            ),
+ 
+-              SpacingGap.gapV8,
+-            ],
+-          ),
++            SpacingGap.gapV8,
++          ],
+         );
+       },
+     );
+@@ -1368,83 +1366,80 @@ class _TaskEditorScreenState extends ConsumerState<TaskEditorScreen> {
+       );
+     }
+ 
+-    await showModalBottomSheet(
++    await showEditorOptionSheet(
+       context: context,
+-      isScrollControlled: true,
+       builder: (context) {
+         final prefs = ref.read(preferencesStateProvider);
+         final use24Hour = prefs.resolveUse24Hour(
+           MediaQuery.of(context).alwaysUse24HourFormat,
+         );
+ 
+-        return SafeArea(
+-          child: Column(
+-            mainAxisSize: MainAxisSize.min,
+-            children: [
+-              Padding(
+-                padding: const EdgeInsets.all(16),
+-                child: Text(
+-                  '时长',
+-                  style: Theme.of(context).textTheme.titleMedium?.copyWith(
+-                    fontWeight: FontWeight.w600,
+-                  ),
++        return Column(
++          mainAxisSize: MainAxisSize.min,
++          children: [
++            Padding(
++              padding: const EdgeInsets.all(16),
++              child: Text(
++                '时长',
++                style: Theme.of(context).textTheme.titleMedium?.copyWith(
++                  fontWeight: FontWeight.w600,
+                 ),
+               ),
+-              const Divider(height: 1),
+-              ...durations.entries.map((entry) {
+-                if (entry.key == 0) {
+-                  // Custom duration option
+-                  return ListTile(
+-                    leading: const Icon(Icons.edit_outlined),
+-                    title: Text(entry.value),
+-                    onTap: () {
+-                      Navigator.pop(context);
+-                      _showCustomDurationDialog();
+-                    },
+-                  );
+-                } else {
+-                  // Calculate end time for this duration
+-                  String? endTimeText;
+-                  if (startTime != null) {
+-                    final endTime = startTime.add(Duration(minutes: entry.key));
+-                    endTimeText = DateFormatters.formatTime(
+-                      endTime,
+-                      use24Hour: use24Hour,
+-                    );
+-                  }
+-
+-                  return ListTile(
+-                    leading: _durationMinutes == entry.key
+-                        ? Icon(
+-                            Icons.check,
+-                            color: Theme.of(context).colorScheme.primary,
+-                          )
+-                        : const SizedBox(width: 24),
+-                    title: Text(
+-                      endTimeText != null
+-                          ? '${entry.value}（$endTimeText 结束）'
+-                          : entry.value,
+-                    ),
+-                    selected: _durationMinutes == entry.key,
+-                    onTap: () {
+-                      setState(() => _durationMinutes = entry.key);
+-                      Navigator.pop(context);
+-                    },
++            ),
++            const Divider(height: 1),
++            ...durations.entries.map((entry) {
++              if (entry.key == 0) {
++                // Custom duration option
++                return ListTile(
++                  leading: const Icon(Icons.edit_outlined),
++                  title: Text(entry.value),
++                  onTap: () {
++                    Navigator.pop(context);
++                    _showCustomDurationDialog();
++                  },
++                );
++              } else {
++                // Calculate end time for this duration
++                String? endTimeText;
++                if (startTime != null) {
++                  final endTime = startTime.add(Duration(minutes: entry.key));
++                  endTimeText = DateFormatters.formatTime(
++                    endTime,
++                    use24Hour: use24Hour,
+                   );
+                 }
+-              }),
+-              // Clear duration option
+-              ListTile(
+-                leading: const Icon(Icons.clear),
+-                title: const Text('不设时长'),
+-                onTap: () {
+-                  setState(() => _durationMinutes = null);
+-                  Navigator.pop(context);
+-                },
+-              ),
+-              const SizedBox(height: 16),
+-            ],
+-          ),
++
++                return ListTile(
++                  leading: _durationMinutes == entry.key
++                      ? Icon(
++                          Icons.check,
++                          color: Theme.of(context).colorScheme.primary,
++                        )
++                      : const SizedBox(width: 24),
++                  title: Text(
++                    endTimeText != null
++                        ? '${entry.value}（$endTimeText 结束）'
++                        : entry.value,
++                  ),
++                  selected: _durationMinutes == entry.key,
++                  onTap: () {
++                    setState(() => _durationMinutes = entry.key);
++                    Navigator.pop(context);
++                  },
++                );
++              }
++            }),
++            // Clear duration option
++            ListTile(
++              leading: const Icon(Icons.clear),
++              title: const Text('不设时长'),
++              onTap: () {
++                setState(() => _durationMinutes = null);
++                Navigator.pop(context);
++              },
++            ),
++            const SizedBox(height: 16),
++          ],
+         );
+       },
+     );
+@@ -1465,7 +1460,7 @@ class _TaskEditorScreenState extends ConsumerState<TaskEditorScreen> {
+   // Remove the old _askForTime method since we now have separate time selection
+ 
+   Future<void> _saveTodo() async {
+-    if (!_formKey.currentState!.validate()) return;
++    if (_isLoading || !_formKey.currentState!.validate()) return;
+ 
+     setState(() => _isLoading = true);
+ 
+@@ -1515,9 +1510,7 @@ class _TaskEditorScreenState extends ConsumerState<TaskEditorScreen> {
+           : _reminderOffsetsMinutes;
+ 
+       final todo = Todo(
+-        id:
+-            widget.todo?.id ??
+-            ref.read(clockProvider).now().millisecondsSinceEpoch.toString(),
++        id: widget.todo?.id,
+         text: _titleController.text.trim(),
+         notes: _notesController.toStorageText().trim().isEmpty
+             ? null
+@@ -1536,9 +1529,16 @@ class _TaskEditorScreenState extends ConsumerState<TaskEditorScreen> {
+         isCompleted: widget.todo?.isCompleted ?? false,
+         createdAt: widget.todo?.createdAt ?? ref.read(clockProvider).now(),
+         completedAt: widget.todo?.completedAt,
++        parentRecurringTaskId: widget.todo?.parentRecurringTaskId,
++        sourceCalendarName: widget.todo?.sourceCalendarName,
++        sourceCalendarColor: widget.todo?.sourceCalendarColor,
+       );
+ 
+-      widget.onSave(todo);
++      final controller = ref.read(taskControllerProvider.notifier);
++      final saved = widget.todo == null
++          ? await controller.add(todo)
++          : await controller.update(todo);
++      if (!saved) throw StateError('未能写入本地存储，请重试');
+ 
+       if (mounted) {
+         Navigator.of(context).pop();
+diff --git a/lib/services/notification_action_sync.dart b/lib/services/notification_action_sync.dart
+index 2c205c149af7751e6961064dbd52798e0c13b258..653c0f7375ed662857dfd53681243862bd10918f 100644
+--- a/lib/services/notification_action_sync.dart
++++ b/lib/services/notification_action_sync.dart
+@@ -16,14 +16,12 @@
+ 
+ import 'dart:async';
+ import 'package:flutter/foundation.dart';
+-import 'package:flutter/material.dart';
+ import '../utils/animated_navigation.dart';
+ import 'notification_service.dart';
+ import 'storage_service.dart';
+ import 'navigation_service.dart';
+ import '../providers/app_providers.dart';
+ import '../providers/clock.dart';
+-import '../models/todo.dart';
+ import '../screens/task_editor_screen.dart';
+ import 'package:flutter_riverpod/flutter_riverpod.dart';
+ 
+@@ -106,17 +104,12 @@ class NotificationActionSync {
+         if (kDebugMode) {
+           debugPrint('[NotificationActionSync] Opening task ${action.taskId}');
+         }
+-        // Import here to avoid circular dependencies
+         final context = NavigationService.context;
+         if (context != null && context.mounted) {
+-          // Dynamically import TaskEditorScreen
+-          final taskEditorScreen = await _getTaskEditorScreen(todo);
+-          if (context.mounted) {
+-            await AnimatedNavigation.pushContainerTransform(
+-              context,
+-              taskEditorScreen,
+-            );
+-          }
++          await AnimatedNavigation.pushContainerTransform(
++            context,
++            TaskEditorScreen(todo: todo),
++          );
+         }
+       } catch (e) {
+         if (kDebugMode) {
+@@ -190,11 +183,6 @@ class NotificationActionSync {
+     return '${a.type}:${a.taskId}';
+   }
+ 
+-  /// Helper to create TaskEditorScreen widget
+-  Future<Widget> _getTaskEditorScreen(Todo todo) async {
+-    return TaskEditorScreen(todo: todo, onSave: (updatedTask) {});
+-  }
+-
+   void _loadApplied() {
+     final raw = StorageService.getMeta(_appliedActionsKey);
+     if (raw != null && raw.isNotEmpty) {
+diff --git a/lib/utils/mention_navigator.dart b/lib/utils/mention_navigator.dart
+index d00d8233e43ebc547a10f7354fdd1649ad624706..a7104071914d302984fe8bb034bd21e8eaff6974 100644
+--- a/lib/utils/mention_navigator.dart
++++ b/lib/utils/mention_navigator.dart
+@@ -21,8 +21,6 @@ import '../models/note.dart';
+ import '../models/event.dart';
+ import '../providers/app_providers.dart';
+ import '../providers/notes_providers.dart';
+-import '../controllers/task_controller.dart';
+-import '../controllers/event_controller.dart';
+ import '../utils/mention_parser.dart';
+ import '../screens/task_editor_screen.dart';
+ import '../screens/event_editor_screen.dart';
+@@ -76,9 +74,6 @@ class MentionNavigator {
+       context,
+       TaskEditorScreen(
+         todo: task,
+-        onSave: (updatedTodo) {
+-          ref.read(taskControllerProvider.notifier).update(updatedTodo);
+-        },
+       ),
+     );
+   }
+@@ -110,9 +105,6 @@ class MentionNavigator {
+       context,
+       EventEditorScreen(
+         event: event,
+-        onSave: (updatedEvent) {
+-          ref.read(eventControllerProvider.notifier).update(updatedEvent);
+-        },
+       ),
+     );
+   }
+diff --git a/lib/widgets/add_reminder_dialog.dart b/lib/widgets/add_reminder_dialog.dart
+index fb62c41a0222d2d9477729d766ec051a5497ac06..44d79e8bedca058328edad0078152194fd6145be 100644
+--- a/lib/widgets/add_reminder_dialog.dart
++++ b/lib/widgets/add_reminder_dialog.dart
+@@ -71,6 +71,7 @@ class _AddReminderDialogState extends State<AddReminderDialog> {
+   @override
+   Widget build(BuildContext context) {
+     return AlertDialog(
++      scrollable: true,
+       title: const Text('添加提醒'),
+       content: SizedBox(
+         width: double.maxFinite,
+@@ -80,26 +81,15 @@ class _AddReminderDialogState extends State<AddReminderDialog> {
+           children: [
+             const Text('选择预设时间：'),
+             SpacingGap.gapV8,
+-            SizedBox(
+-              height: 200,
+-              child: ListView(
+-                shrinkWrap: true,
+-                children: _presets
+-                    .where(
+-                      (preset) => !widget.existingReminders.contains(preset),
+-                    )
+-                    .map((minutes) {
+-                      return ListTile(
+-                        title: Text(formatMinutesReadable(minutes)),
+-                        onTap: () {
+-                          widget.onReminderAdded(minutes);
+-                          Navigator.of(context).pop();
+-                        },
+-                      );
+-                    })
+-                    .toList(),
+-              ),
+-            ),
++            for (final minutes in _presets)
++              if (!widget.existingReminders.contains(minutes))
++                ListTile(
++                  title: Text(formatMinutesReadable(minutes)),
++                  onTap: () {
++                    widget.onReminderAdded(minutes);
++                    Navigator.of(context).pop();
++                  },
++                ),
+             SpacingGap.gapV16,
+             const Text('或自定义提前分钟数：'),
+             SpacingGap.gapV8,
+diff --git a/lib/widgets/calendar_view.dart b/lib/widgets/calendar_view.dart
+index fdf67aebc313ac904a2e204ff18278c48791caf7..8904a75510bf734ff6f005ee5304c3caa628d44d 100644
+--- a/lib/widgets/calendar_view.dart
++++ b/lib/widgets/calendar_view.dart
+@@ -23,7 +23,6 @@ import '../models/event.dart' as app_event;
+ import '../screens/task_editor_screen.dart';
+ import '../screens/event_editor_screen.dart';
+ import '../controllers/task_controller.dart';
+-import '../controllers/event_controller.dart';
+ import '../providers/filter_providers.dart';
+ import '../providers/app_providers.dart';
+ import '../providers/clock.dart';
+@@ -929,9 +928,6 @@ class _CalendarViewState extends ConsumerState<CalendarView> {
+                           MaterialPageRoute(
+                             builder: (_) => TaskEditorScreen(
+                               presetDueDate: dateOnly,
+-                              onSave: (t) => ref
+-                                  .read(taskControllerProvider.notifier)
+-                                  .add(t),
+                             ),
+                           ),
+                         );
+@@ -1023,9 +1019,6 @@ class _CalendarViewState extends ConsumerState<CalendarView> {
+                                 MaterialPageRoute(
+                                   builder: (_) => TaskEditorScreen(
+                                     presetDueDate: dateOnly,
+-                                    onSave: (t) => ref
+-                                        .read(taskControllerProvider.notifier)
+-                                        .add(t),
+                                   ),
+                                 ),
+                               );
+@@ -1106,9 +1099,6 @@ class _CalendarViewState extends ConsumerState<CalendarView> {
+                                 MaterialPageRoute(
+                                   builder: (_) => TaskEditorScreen(
+                                     presetDueDate: dateOnly,
+-                                    onSave: (t) => ref
+-                                        .read(taskControllerProvider.notifier)
+-                                        .add(t),
+                                   ),
+                                 ),
+                               );
+@@ -1283,9 +1273,6 @@ class _CalendarViewState extends ConsumerState<CalendarView> {
+                             MaterialPageRoute(
+                               builder: (_) => TaskEditorScreen(
+                                 presetDueDate: dateOnly,
+-                                onSave: (t) => ref
+-                                    .read(taskControllerProvider.notifier)
+-                                    .add(t),
+                               ),
+                             ),
+                           );
+@@ -1563,9 +1550,6 @@ class _CalendarViewState extends ConsumerState<CalendarView> {
+       MaterialPageRoute(
+         builder: (context) => EventEditorScreen(
+           event: eventSeriesSource(widget.events, event),
+-          onSave: (updatedEvent) {
+-            ref.read(eventControllerProvider.notifier).update(updatedEvent);
+-          },
+         ),
+       ),
+     );
+@@ -1580,9 +1564,6 @@ class _CalendarViewState extends ConsumerState<CalendarView> {
+       MaterialPageRoute(
+         builder: (context) => TaskEditorScreen(
+           todo: task,
+-          onSave: (updatedTask) {
+-            ref.read(taskControllerProvider.notifier).update(updatedTask);
+-          },
+         ),
+       ),
+     );
+diff --git a/lib/widgets/editor_option_sheet.dart b/lib/widgets/editor_option_sheet.dart
+new file mode 100644
+index 0000000000000000000000000000000000000000..b722c9ca5a74769dd24b5147355cb92c1a9f689c
+--- /dev/null
++++ b/lib/widgets/editor_option_sheet.dart
+@@ -0,0 +1,30 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++
++import 'package:flutter/material.dart';
++
++/// Shows an editor's option list without letting it fill the entire display.
++Future<void> showEditorOptionSheet({
++  required BuildContext context,
++  required WidgetBuilder builder,
++  bool? showDragHandle,
++}) {
++  return showModalBottomSheet<void>(
++    context: context,
++    isScrollControlled: true,
++    useSafeArea: true,
++    showDragHandle: showDragHandle,
++    builder: (context) => SafeArea(
++      // The route handles the top and side insets, but not the bottom inset.
++      top: false,
++      child: LayoutBuilder(
++        builder: (context, constraints) => ConstrainedBox(
++          constraints: BoxConstraints(maxHeight: constraints.maxHeight * 0.85),
++          child: SingleChildScrollView(
++            primary: false,
++            child: Builder(builder: builder),
++          ),
++        ),
++      ),
++    ),
++  );
++}
+diff --git a/lib/widgets/expanded_agenda_pane.dart b/lib/widgets/expanded_agenda_pane.dart
+index 2c9405ccadd905c10e057b3908faa8f441712ed8..bc601ea0a728333d8ee9005c26d42fb95512c062 100644
+--- a/lib/widgets/expanded_agenda_pane.dart
++++ b/lib/widgets/expanded_agenda_pane.dart
+@@ -734,13 +734,6 @@ class _ExpandedAgendaPaneState extends ConsumerState<ExpandedAgendaPane> {
+       MaterialPageRoute<void>(
+         builder: (_) => TaskEditorScreen(
+           todo: todo,
+-          onSave: (updated) async {
+-            if (!mounted) return;
+-            await ref.read(taskControllerProvider.notifier).update(updated);
+-            if (mounted && ref.read(taskControllerProvider).hasError) {
+-              _snack('无法保存待办，请重试');
+-            }
+-          },
+         ),
+       ),
+     );
+@@ -751,13 +744,6 @@ class _ExpandedAgendaPaneState extends ConsumerState<ExpandedAgendaPane> {
+       MaterialPageRoute<void>(
+         builder: (_) => EventEditorScreen(
+           event: source,
+-          onSave: (updated) async {
+-            if (!mounted) return;
+-            await ref.read(eventControllerProvider.notifier).update(updated);
+-            if (mounted && ref.read(eventControllerProvider).hasError) {
+-              _snack('无法保存日程，请重试');
+-            }
+-          },
+         ),
+       ),
+     );
+diff --git a/lib/widgets/task_editor_dialog.dart b/lib/widgets/task_editor_dialog.dart
+index e8d8bbdf70a3f817b1f4c19ca9e53ed9060519f3..60b6e8229e05d0877223566958772968812c4c75 100644
+--- a/lib/widgets/task_editor_dialog.dart
++++ b/lib/widgets/task_editor_dialog.dart
+@@ -23,6 +23,7 @@ import '../providers/clock.dart';
+ import '../providers/app_providers.dart';
+ import '../utils/week_start_utils.dart';
+ import '../utils/date_formatters.dart';
++import 'editor_option_sheet.dart';
+ import '../widgets/mention_text.dart';
+ import '../widgets/common/common.dart';
+ 
+@@ -514,57 +515,55 @@ class _TaskEditorDialogState extends ConsumerState<TaskEditorDialog> {
+   void _showPrioritySelector() {
+     final colorScheme = Theme.of(context).colorScheme;
+ 
+-    showModalBottomSheet(
++    showEditorOptionSheet(
+       context: context,
+       showDragHandle: true,
+       builder: (BuildContext context) {
+-        return SafeArea(
+-          child: Column(
+-            mainAxisSize: MainAxisSize.min,
+-            children: [
+-              Padding(
+-                padding: const EdgeInsets.all(16),
+-                child: Text(
+-                  '选择优先级',
+-                  style: Theme.of(context).textTheme.titleMedium?.copyWith(
+-                    fontWeight: FontWeight.w600,
+-                  ),
++        return Column(
++          mainAxisSize: MainAxisSize.min,
++          children: [
++            Padding(
++              padding: const EdgeInsets.all(16),
++              child: Text(
++                '选择优先级',
++                style: Theme.of(context).textTheme.titleMedium?.copyWith(
++                  fontWeight: FontWeight.w600,
+                 ),
+               ),
+-              const Divider(height: 1),
+-
+-              _buildPriorityOption(
+-                'none',
+-                '无',
+-                Icons.radio_button_unchecked,
+-                colorScheme.surfaceContainerHighest,
+-                colorScheme.onSurface,
+-              ),
+-              _buildPriorityOption(
+-                'low',
+-                '低',
+-                Icons.keyboard_arrow_down,
+-                colorScheme.tertiaryContainer,
+-                colorScheme.onTertiaryContainer,
+-              ),
+-              _buildPriorityOption(
+-                'medium',
+-                '中',
+-                Icons.remove,
+-                colorScheme.secondaryContainer,
+-                colorScheme.onSecondaryContainer,
+-              ),
+-              _buildPriorityOption(
+-                'high',
+-                '高',
+-                Icons.keyboard_arrow_up,
+-                colorScheme.errorContainer,
+-                colorScheme.onErrorContainer,
+-              ),
++            ),
++            const Divider(height: 1),
++
++            _buildPriorityOption(
++              'none',
++              '无',
++              Icons.radio_button_unchecked,
++              colorScheme.surfaceContainerHighest,
++              colorScheme.onSurface,
++            ),
++            _buildPriorityOption(
++              'low',
++              '低',
++              Icons.keyboard_arrow_down,
++              colorScheme.tertiaryContainer,
++              colorScheme.onTertiaryContainer,
++            ),
++            _buildPriorityOption(
++              'medium',
++              '中',
++              Icons.remove,
++              colorScheme.secondaryContainer,
++              colorScheme.onSecondaryContainer,
++            ),
++            _buildPriorityOption(
++              'high',
++              '高',
++              Icons.keyboard_arrow_up,
++              colorScheme.errorContainer,
++              colorScheme.onErrorContainer,
++            ),
+ 
+-              const SizedBox(height: 8),
+-            ],
+-          ),
++            const SizedBox(height: 8),
++          ],
+         );
+       },
+     );
+@@ -685,7 +684,7 @@ class _TaskEditorDialogState extends ConsumerState<TaskEditorDialog> {
+       );
+     }
+ 
+-    await showModalBottomSheet(
++    await showEditorOptionSheet(
+       context: context,
+       builder: (context) {
+         final prefs = ref.read(preferencesStateProvider);
+@@ -693,61 +692,59 @@ class _TaskEditorDialogState extends ConsumerState<TaskEditorDialog> {
+           MediaQuery.of(context).alwaysUse24HourFormat,
+         );
+ 
+-        return SafeArea(
+-          child: Column(
+-            mainAxisSize: MainAxisSize.min,
+-            children: [
+-              Padding(
+-                padding: const EdgeInsets.all(16),
+-                child: Text(
+-                  '时长',
+-                  style: Theme.of(context).textTheme.titleMedium?.copyWith(
+-                    fontWeight: FontWeight.w600,
+-                  ),
++        return Column(
++          mainAxisSize: MainAxisSize.min,
++          children: [
++            Padding(
++              padding: const EdgeInsets.all(16),
++              child: Text(
++                '时长',
++                style: Theme.of(context).textTheme.titleMedium?.copyWith(
++                  fontWeight: FontWeight.w600,
+                 ),
+               ),
+-              const Divider(height: 1),
+-              ...durations.entries.map((entry) {
+-                // Calculate end time for this duration
+-                String? endTimeText;
+-                if (startTime != null) {
+-                  final endTime = startTime.add(Duration(minutes: entry.key));
+-                  endTimeText = DateFormatters.formatTime(
+-                    endTime,
+-                    use24Hour: use24Hour,
+-                  );
+-                }
+-
+-                return ListTile(
+-                  leading: _durationMinutes == entry.key
+-                      ? Icon(
+-                          Icons.check,
+-                          color: Theme.of(context).colorScheme.primary,
+-                        )
+-                      : const SizedBox(width: 24),
+-                  title: Text(
+-                    endTimeText != null
+-                        ? '${entry.value} (ends $endTimeText)'
+-                        : entry.value,
+-                  ),
+-                  selected: _durationMinutes == entry.key,
+-                  onTap: () {
+-                    setState(() => _durationMinutes = entry.key);
+-                    Navigator.pop(context);
+-                  },
++            ),
++            const Divider(height: 1),
++            ...durations.entries.map((entry) {
++              // Calculate end time for this duration
++              String? endTimeText;
++              if (startTime != null) {
++                final endTime = startTime.add(Duration(minutes: entry.key));
++                endTimeText = DateFormatters.formatTime(
++                  endTime,
++                  use24Hour: use24Hour,
+                 );
+-              }),
+-              ListTile(
+-                leading: const Icon(Icons.clear),
+-                title: const Text('不设时长'),
++              }
++
++              return ListTile(
++                leading: _durationMinutes == entry.key
++                    ? Icon(
++                        Icons.check,
++                        color: Theme.of(context).colorScheme.primary,
++                      )
++                    : const SizedBox(width: 24),
++                title: Text(
++                  endTimeText != null
++                      ? '${entry.value} (ends $endTimeText)'
++                      : entry.value,
++                ),
++                selected: _durationMinutes == entry.key,
+                 onTap: () {
+-                  setState(() => _durationMinutes = null);
++                  setState(() => _durationMinutes = entry.key);
+                   Navigator.pop(context);
+                 },
+-              ),
+-              const SizedBox(height: 16),
+-            ],
+-          ),
++              );
++            }),
++            ListTile(
++              leading: const Icon(Icons.clear),
++              title: const Text('不设时长'),
++              onTap: () {
++                setState(() => _durationMinutes = null);
++                Navigator.pop(context);
++              },
++            ),
++            const SizedBox(height: 16),
++          ],
+         );
+       },
+     );
+diff --git a/lib/widgets/todo_item.dart b/lib/widgets/todo_item.dart
+index 6c6ba91a6913ee782b16d90f8aaabfb6256e018f..c0cc27fbea61cbcc7f0ec19d906fc220b5e98a8c 100644
+--- a/lib/widgets/todo_item.dart
++++ b/lib/widgets/todo_item.dart
+@@ -112,7 +112,7 @@ class TodoItem extends ConsumerWidget {
+                 }
+                 AnimatedNavigation.push(
+                   context,
+-                  TaskEditorScreen(todo: todo, onSave: (updatedTask) {}),
++                  TaskEditorScreen(todo: todo),
+                 );
+               },
+               onLongPress: () {
+diff --git a/lib/widgets/todo_list_tab.dart b/lib/widgets/todo_list_tab.dart
+index 297266a02a5fa14c64c96d178eaff8a5c039f1f8..fccdd33660ea1c9d4abe3715753487f538053a04 100644
+--- a/lib/widgets/todo_list_tab.dart
++++ b/lib/widgets/todo_list_tab.dart
+@@ -177,11 +177,6 @@ class TodoListTab extends ConsumerWidget {
+                     Navigator.of(context).push(
+                       MaterialPageRoute(
+                         builder: (_) => EventEditorScreen(
+-                          onSave: (event) {
+-                            ref
+-                                .read(eventControllerProvider.notifier)
+-                                .add(event);
+-                          },
+                         ),
+                       ),
+                     );
+@@ -201,9 +196,6 @@ class TodoListTab extends ConsumerWidget {
+                     Navigator.of(context).push(
+                       MaterialPageRoute(
+                         builder: (_) => TaskEditorScreen(
+-                          onSave: (todo) {
+-                            ref.read(taskControllerProvider.notifier).add(todo);
+-                          },
+                         ),
+                       ),
+                     );
+@@ -229,9 +221,6 @@ class TodoListTab extends ConsumerWidget {
+       MaterialPageRoute(
+         builder: (context) => TaskEditorScreen(
+           todo: todo,
+-          onSave: (updatedTodo) {
+-            ref.read(taskControllerProvider.notifier).update(updatedTodo);
+-          },
+         ),
+       ),
+     );
+@@ -1392,9 +1381,6 @@ class TodoListTab extends ConsumerWidget {
+       MaterialPageRoute(
+         builder: (context) => EventEditorScreen(
+           event: event,
+-          onSave: (updatedEvent) {
+-            ref.read(eventControllerProvider.notifier).update(updatedEvent);
+-          },
+         ),
+       ),
+     );
+diff --git a/pubspec.yaml b/pubspec.yaml
+index bcad4d137345817187f94233ffd098358f54135f..de2a4194544ba575deef6df2de3cca67a658adac 100644
+--- a/pubspec.yaml
++++ b/pubspec.yaml
+@@ -16,7 +16,7 @@ publish_to: "none" # Remove this line if you wish to publish to pub.dev
+ # https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/CoreFoundationKeys.html
+ # In Windows, build-name is used as the major, minor, and patch parts
+ # of the product and file versions while build-number is used as the build suffix.
+-version: 1.3.5+29 # V0.5 Chinese preview, based on upstream 1.3.5
++version: 1.3.5+30 # V0.5.1 Chinese preview, based on upstream 1.3.5
+ 
+ environment:
+   sdk: ^3.8.1
+diff --git a/test/v051_editor_option_picker_test.dart b/test/v051_editor_option_picker_test.dart
+new file mode 100644
+index 0000000000000000000000000000000000000000..91d5b2f31ca722aabeaff216eeb27ccd33070cc7
+--- /dev/null
++++ b/test/v051_editor_option_picker_test.dart
+@@ -0,0 +1,199 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++
++import 'package:flutter/material.dart';
++import 'package:flutter_riverpod/flutter_riverpod.dart';
++import 'package:flutter_test/flutter_test.dart';
++import 'package:intl/date_symbol_data_local.dart';
++import 'package:trudido/models/event.dart';
++import 'package:trudido/models/folder.dart';
++import 'package:trudido/models/todo.dart';
++import 'package:trudido/screens/event_editor_screen.dart';
++import 'package:trudido/screens/task_editor_screen.dart';
++import 'package:trudido/services/folder_provider.dart';
++import 'package:trudido/widgets/task_editor_dialog.dart';
++
++class _NoFolders extends FolderNotifier {
++  @override
++  AsyncValue<List<Folder>> build() => const AsyncData([]);
++}
++
++final _task = Todo(
++  text: '测试任务',
++  dueDate: DateTime(2026, 12, 19, 9),
++  folderId: '',
++  reminderOffsetsMinutes: [],
++);
++
++Future<void> _pumpEditor(
++  WidgetTester tester,
++  Widget editor, {
++  Size size = const Size(360, 630),
++  double textScale = 1.3,
++}) async {
++  tester.view.devicePixelRatio = 1;
++  tester.view.physicalSize = size;
++  tester.view.padding = const FakeViewPadding(top: 28, bottom: 26);
++  tester.view.viewPadding = tester.view.padding;
++  addTearDown(tester.view.resetDevicePixelRatio);
++  addTearDown(tester.view.resetPhysicalSize);
++  addTearDown(tester.view.resetPadding);
++  addTearDown(tester.view.resetViewPadding);
++  await tester.pumpWidget(
++    ProviderScope(
++      overrides: [folderNotifierProvider.overrideWith(_NoFolders.new)],
++      child: MaterialApp(
++        builder: (context, child) => MediaQuery(
++          data: MediaQuery.of(context).copyWith(
++            textScaler: TextScaler.linear(textScale),
++            alwaysUse24HourFormat: true,
++          ),
++          child: child!,
++        ),
++        home: editor,
++      ),
++    ),
++  );
++  await tester.pumpAndSettle();
++}
++
++Finder get _sheet => find.byType(BottomSheet);
++Finder get _sheetScroll =>
++    find.descendant(of: _sheet, matching: find.byType(Scrollable));
++
++Future<void> _tap(WidgetTester tester, Finder finder) async {
++  await tester.ensureVisible(finder);
++  await tester.tap(finder);
++  await tester.pumpAndSettle();
++  expect(tester.takeException(), isNull);
++}
++
++Future<void> _selectSheetOption(WidgetTester tester, Finder option) async {
++  await tester.scrollUntilVisible(option, 100, scrollable: _sheetScroll);
++  await tester.pumpAndSettle();
++  expect(option.hitTestable(), findsOneWidget);
++  await _tap(tester, option);
++}
++
++void main() {
++  setUpAll(() => initializeDateFormatting('zh_CN'));
++
++  testWidgets('short duration sheet scrolls to custom and clear choices', (
++    tester,
++  ) async {
++    await _pumpEditor(tester, TaskEditorScreen(todo: _task));
++    final open = find.byIcon(Icons.timelapse_outlined);
++    await _tap(tester, open);
++    expect(find.text('时长'), findsOneWidget);
++    expect(_sheetScroll, findsOneWidget);
++    expect(tester.getTopLeft(_sheet).dy, greaterThan(28));
++    expect(tester.getSize(_sheetScroll).height, lessThanOrEqualTo(0.85 * 630));
++    expect(tester.getBottomRight(_sheetScroll).dy, lessThanOrEqualTo(630 - 26));
++    expect(find.text('不设时长').hitTestable(), findsNothing);
++    await _tap(tester, find.text('15 分钟（09:15 结束）'));
++    expect(find.text('15 分钟'), findsOneWidget);
++
++    await _tap(tester, open);
++    await _selectSheetOption(tester, find.text('自定义…'));
++    final custom = find.widgetWithText(AlertDialog, '自定义时长');
++    final fields = find.descendant(
++      of: custom,
++      matching: find.byType(TextField),
++    );
++    addTearDown(tester.view.resetViewInsets);
++    tester.view.viewInsets = const FakeViewPadding(bottom: 330);
++    await tester.pumpAndSettle();
++    expect(tester.takeException(), isNull);
++    await tester.enterText(fields.at(0), '1');
++    await tester.enterText(fields.at(1), '7');
++    await _tap(tester, find.descendant(of: custom, matching: find.text('保存')));
++    tester.view.resetViewInsets();
++    await tester.pumpAndSettle();
++    expect(find.text('1 小时 7 分钟'), findsOneWidget);
++
++    await _tap(tester, open);
++    await _selectSheetOption(tester, find.text('不设时长'));
++    expect(find.text('设置时长'), findsOneWidget);
++  });
++
++  testWidgets('legacy task duration sheet scrolls to its final choices', (
++    tester,
++  ) async {
++    await _pumpEditor(
++      tester,
++      Scaffold(
++        body: TaskEditorDialog(todo: _task, onAdd: (_) {}),
++      ),
++    );
++    final open = find.byIcon(Icons.timelapse_outlined);
++    await _tap(tester, open);
++    expect(_sheetScroll, findsOneWidget);
++    await _selectSheetOption(tester, find.text('4 hours (ends 13:00)'));
++    expect(find.text('4 hours'), findsOneWidget);
++    await _tap(tester, open);
++    await _selectSheetOption(tester, find.text('不设时长'));
++    expect(find.text('设置时长'), findsOneWidget);
++  });
++
++  final editors = <String, Widget>{
++    'task': TaskEditorScreen(todo: _task),
++    'event': EventEditorScreen(
++      event: Event(
++        text: '测试事件',
++        startDateTime: DateTime(2026, 12, 19, 9),
++        endDateTime: DateTime(2026, 12, 19, 10),
++        folderId: '',
++      ),
++    ),
++    'legacy task': Scaffold(
++      body: TaskEditorDialog(todo: _task, onAdd: (_) {}),
++    ),
++  };
++  testWidgets('reminder presets and custom control fit compact landscape', (
++    tester,
++  ) async {
++    await _pumpEditor(tester, editors['task']!, size: const Size(720, 390));
++    await _tap(tester, find.byIcon(Icons.notifications_outlined));
++    final dialog = find.widgetWithText(AlertDialog, '添加提醒');
++    expect(dialog, findsOneWidget);
++    final custom = find.descendant(
++      of: dialog,
++      matching: find.byType(TextFormField),
++    );
++    expect(custom.hitTestable(), findsNothing);
++    await tester.ensureVisible(custom);
++    expect(custom.hitTestable(), findsOneWidget);
++    await tester.enterText(custom, '17');
++    expect(find.text('17'), findsOneWidget);
++    await _tap(
++      tester,
++      find.descendant(
++        of: dialog,
++        matching: find.widgetWithIcon(IconButton, Icons.add),
++      ),
++    );
++    expect(dialog, findsNothing);
++    expect(find.text('已设置 1 个提醒'), findsOneWidget);
++  });
++
++  for (final name in ['task', 'event']) {
++    testWidgets('$name repeat sheet already scrolls in compact landscape', (
++      tester,
++    ) async {
++      await _pumpEditor(tester, editors[name]!, size: const Size(720, 390));
++      await _tap(tester, find.byIcon(Icons.repeat_outlined));
++      await _selectSheetOption(tester, find.text('自定义…'));
++      expect(_sheet, findsOneWidget);
++    });
++  }
++
++  for (final entry in editors.entries) {
++    testWidgets('${entry.key} priority choices fit a compact landscape', (
++      tester,
++    ) async {
++      await _pumpEditor(tester, entry.value, size: const Size(720, 390));
++      await _tap(tester, find.text('优先级：无'));
++      await _selectSheetOption(tester, find.text('高'));
++      expect(find.text('优先级：高'), findsOneWidget);
++    });
++  }
++}
+diff --git a/test/v051_editor_persistence_test.dart b/test/v051_editor_persistence_test.dart
+new file mode 100644
+index 0000000000000000000000000000000000000000..7097edd44c917e8fe7b87667fa7d877bf629ebd8
+--- /dev/null
++++ b/test/v051_editor_persistence_test.dart
+@@ -0,0 +1,278 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++
++import 'dart:async';
++import 'dart:io';
++import 'dart:isolate';
++
++import 'package:flutter/material.dart';
++import 'package:flutter/services.dart';
++import 'package:flutter_riverpod/flutter_riverpod.dart';
++import 'package:flutter_test/flutter_test.dart';
++import 'package:hive/hive.dart';
++import 'package:intl/date_symbol_data_local.dart';
++// Mock the platform interface so tests never touch the real documents folder.
++// ignore: depend_on_referenced_packages
++import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
++import 'package:shared_preferences/shared_preferences.dart';
++import 'package:trudido/controllers/event_controller.dart';
++import 'package:trudido/controllers/task_controller.dart';
++import 'package:trudido/models/event.dart';
++import 'package:trudido/models/todo.dart';
++import 'package:trudido/providers/app_providers.dart';
++import 'package:trudido/providers/clock.dart';
++import 'package:trudido/screens/event_editor_screen.dart';
++import 'package:trudido/screens/task_editor_screen.dart';
++import 'package:trudido/services/storage_service.dart';
++
++class _TestDocuments extends PathProviderPlatform {
++  _TestDocuments(this.path);
++
++  final String path;
++
++  @override
++  Future<String?> getApplicationDocumentsPath() async => path;
++}
++
++class _EditorRoutes extends NavigatorObserver {
++  VoidCallback? onPop;
++
++  @override
++  void didPop(Route<dynamic> route, Route<dynamic>? previousRoute) {
++    onPop?.call();
++  }
++}
++
++Future<void> _save(
++  WidgetTester tester,
++  _EditorRoutes routes,
++  Widget editor, {
++  required String title,
++  String? previousTitle,
++}) async {
++  unawaited(
++    routes.navigator!.push(MaterialPageRoute<void>(builder: (_) => editor)),
++  );
++  await tester.pumpAndSettle();
++  final titleField = find.byType(TextField).first;
++  if (previousTitle != null) {
++    expect(
++      tester.widget<TextField>(titleField).controller!.text,
++      previousTitle,
++    );
++  }
++  await tester.enterText(titleField, title);
++
++  // The app awaits real file I/O; pumping the fake clock does not complete it.
++  await tester.runAsync(() async {
++    final popped = Completer<void>();
++    routes.onPop = popped.complete;
++    try {
++      await tester.tap(find.text('保存'));
++      await popped.future.timeout(const Duration(seconds: 10));
++    } finally {
++      routes.onPop = null;
++    }
++  });
++  await tester.pumpAndSettle();
++  expect(find.byWidget(editor), findsNothing);
++  expect(find.text('Editor host'), findsOneWidget);
++}
++
++Future<void> _expectWriteFailure<N extends Notifier<AsyncValue<void>>>(
++  WidgetTester tester,
++  _EditorRoutes routes,
++  ProviderContainer container,
++  Widget editor,
++  NotifierProvider<N, AsyncValue<void>> controller, {
++  required String message,
++}) async {
++  unawaited(
++    routes.navigator!.push(MaterialPageRoute<void>(builder: (_) => editor)),
++  );
++  await tester.pumpAndSettle();
++  final title = find.byType(TextField).first;
++  await tester.enterText(title, 'Must not be saved');
++  await tester.runAsync(() async {
++    final failed = Completer<Object>();
++    final subscription = container.listen(controller, (_, next) {
++      if (next.hasError && !failed.isCompleted) failed.complete(next.error!);
++    });
++    try {
++      await tester.tap(find.text('保存'));
++      expect(
++        await failed.future.timeout(const Duration(seconds: 10)),
++        isA<HiveError>(),
++      );
++    } finally {
++      subscription.close();
++    }
++  });
++  await tester.pumpAndSettle();
++  expect(find.byWidget(editor), findsOneWidget);
++  expect(tester.widget<TextField>(title).controller!.text, 'Must not be saved');
++  expect(find.text('保存').hitTestable(), findsOneWidget);
++  expect(find.textContaining(message), findsOneWidget);
++  ScaffoldMessenger.of(tester.element(title)).removeCurrentSnackBar();
++  routes.navigator!.pop();
++  await tester.pumpAndSettle();
++}
++
++typedef _Titles = ({Map<Object, String?> tasks, Map<Object, String?> events});
++
++// Keep this closure out of the widget test's lexical scope; only path is sent.
++Future<_Titles> _reopen(String path) => Isolate.run(() => _readFromDisk(path));
++
++Future<_Titles> _readFromDisk(String path) async {
++  // In a fresh isolate, no live box, provider cache, or StorageService static
++  // can satisfy this read. Reopen the real files with the production adapters.
++  Hive.init(path);
++  Hive.registerAdapter(TodoAdapter());
++  Hive.registerAdapter(EventAdapter());
++  try {
++    final tasks = await Hive.openLazyBox<Todo>('todos');
++    final events = await Hive.openLazyBox<Event>('events');
++    return (
++      tasks: <Object, String?>{
++        for (final key in tasks.keys.cast<Object>())
++          key: (await tasks.get(key))?.text,
++      },
++      events: <Object, String?>{
++        for (final key in events.keys.cast<Object>())
++          key: (await events.get(key))?.text,
++      },
++    );
++  } finally {
++    await Hive.close();
++  }
++}
++
++void main() {
++  TestWidgetsFlutterBinding.ensureInitialized();
++
++  late String path;
++  setUpAll(() async {
++    final directory = await Directory.systemTemp.createTemp('v051-editors-');
++    path = directory.path;
++    final platform = PathProviderPlatform.instance;
++    final deferred = StorageService.performDeferredSynchronously;
++    final logging = StorageService.enableLogging;
++    addTearDown(() async {
++      try {
++        await Hive.close();
++      } finally {
++        PathProviderPlatform.instance = platform;
++        StorageService.performDeferredSynchronously = deferred;
++        StorageService.enableLogging = logging;
++        await directory.delete(recursive: true);
++      }
++    });
++    PathProviderPlatform.instance = _TestDocuments(path);
++    SharedPreferences.setMockInitialValues({});
++    StorageService.performDeferredSynchronously = true;
++    StorageService.enableLogging = false;
++    await initializeDateFormatting('zh_CN');
++    await StorageService.init();
++  });
++
++  testWidgets('editors save once, retain IDs and survive a real Hive reopen', (
++    tester,
++  ) async {
++    final now = DateTime(2026, 12, 19, 9);
++    final container = ProviderContainer(
++      overrides: [clockProvider.overrideWithValue(FixedClock(now))],
++    );
++    addTearDown(container.dispose);
++    final messenger = tester.binding.defaultBinaryMessenger;
++    for (final name in ['notifications', 'widget']) {
++      final channel = MethodChannel('com.trudido.app/$name');
++      messenger.setMockMethodCallHandler(channel, (_) async => true);
++      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
++    }
++
++    final routes = _EditorRoutes();
++    await tester.pumpWidget(
++      UncontrolledProviderScope(
++        container: container,
++        child: MaterialApp(
++          navigatorObservers: [routes],
++          home: const Scaffold(body: Text('Editor host')),
++        ),
++      ),
++    );
++    final taskRepo = container.read(taskRepositoryProvider);
++    final eventRepo = container.read(eventRepositoryProvider);
++    expect(Hive.lazyBox<Todo>('todos').keys, isEmpty);
++    expect(Hive.lazyBox<Event>('events').keys, isEmpty);
++
++    await _save(
++      tester,
++      routes,
++      const TaskEditorScreen(),
++      title: 'Initial task',
++    );
++    final task = taskRepo.tasks.single;
++    expect(task.text, 'Initial task');
++    expect(Hive.lazyBox<Todo>('todos').keys, [task.id]);
++    await _save(
++      tester,
++      routes,
++      TaskEditorScreen(todo: task),
++      previousTitle: 'Initial task',
++      title: 'Edited task',
++    );
++    expect(taskRepo.tasks.single.id, task.id);
++    expect(taskRepo.tasks.single.text, 'Edited task');
++
++    await _save(
++      tester,
++      routes,
++      EventEditorScreen(presetDate: now),
++      title: 'Initial event',
++    );
++    final event = eventRepo.events.single;
++    expect(event.text, 'Initial event');
++    expect(Hive.lazyBox<Event>('events').keys, [event.id]);
++    await _save(
++      tester,
++      routes,
++      EventEditorScreen(event: event),
++      previousTitle: 'Initial event',
++      title: 'Edited event',
++    );
++    expect(eventRepo.events.single.id, event.id);
++    expect(eventRepo.events.single.text, 'Edited event');
++
++    // Closing the production boxes makes the actual Hive put fail.
++    await tester.runAsync(() => Hive.lazyBox<Todo>('todos').close());
++    await _expectWriteFailure(
++      tester,
++      routes,
++      container,
++      const TaskEditorScreen(),
++      taskControllerProvider,
++      message: '保存待办失败',
++    );
++    expect(taskRepo.tasks.single.text, 'Edited task');
++
++    await tester.runAsync(() => Hive.lazyBox<Event>('events').close());
++    await _expectWriteFailure(
++      tester,
++      routes,
++      container,
++      EventEditorScreen(presetDate: now),
++      eventControllerProvider,
++      message: '保存日程失败',
++    );
++    expect(eventRepo.events.single.text, 'Edited event');
++    await tester.pumpWidget(const SizedBox.shrink());
++
++    final disk = await tester.runAsync(() async {
++      await Hive.close();
++      expect(Hive.isBoxOpen('todos'), isFalse);
++      expect(Hive.isBoxOpen('events'), isFalse);
++      return _reopen(path);
++    });
++    expect(disk?.tasks, {task.id: 'Edited task'});
++    expect(disk?.events, {event.id: 'Edited event'});
++  });
++}
+diff --git a/test/v05_expanded_agenda_pane_test.dart b/test/v05_expanded_agenda_pane_test.dart
+index dee83c506300089b9e003ce543bad1e4ba53489c..22a5580d1255bd6ccb41aee95e4551c48022303e 100644
+--- a/test/v05_expanded_agenda_pane_test.dart
++++ b/test/v05_expanded_agenda_pane_test.dart
+@@ -43,10 +43,11 @@ class _TaskController extends TaskController {
+   }
+ 
+   @override
+-  Future<void> update(Todo task) async {
++  Future<bool> update(Todo task) async {
+     final repo = ref.read(taskRepositoryProvider) as _TaskRepo;
+     repo.items = [for (final old in repo.items) old.id == task.id ? task : old];
+     await ref.read(tasksProvider.notifier).refresh();
++    return true;
+   }
+ }
+ 
