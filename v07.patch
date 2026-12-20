@@ -1,0 +1,1273 @@
+diff --git a/lib/screens/event_editor_screen.dart b/lib/screens/event_editor_screen.dart
+index c1f3e9af736f74fe67e2d9065bcf53281fdfb21c..2fd94c196b87daeb15862893d519e522ba876969 100644
+--- a/lib/screens/event_editor_screen.dart
++++ b/lib/screens/event_editor_screen.dart
+@@ -23,12 +23,14 @@ import '../services/storage_service.dart';
+ import '../services/folder_provider.dart';
+ import '../providers/clock.dart';
+ import '../providers/app_providers.dart';
++import '../providers/local_date_providers.dart';
+ import '../widgets/add_reminder_dialog.dart';
+ import '../widgets/create_folder_dialog.dart';
+ import '../widgets/mention_autocomplete_popup.dart';
+ import '../widgets/mention_text.dart';
+ import '../widgets/backlinks_section.dart';
+ import '../utils/date_formatters.dart';
++import '../utils/formatters.dart';
+ import '../widgets/editor_option_sheet.dart';
+ import '../utils/local_event_dates.dart';
+ import '../utils/week_start_utils.dart';
+@@ -38,6 +40,8 @@ import '../theme/spacing_tokens.dart';
+ import '../widgets/common/common.dart';
+ import '../services/ics_export_service.dart';
+ 
++part 'expanded_event_editor.dart';
++
+ /// Unified Event Editor Screen
+ /// Handles both creating new events and editing existing ones
+ /// Full-screen Material Design 3 interface
+@@ -83,6 +87,8 @@ class _EventEditorScreenState extends ConsumerState<EventEditorScreen> {
+ 
+   // UI state
+   bool _isLoading = false;
++  _EventDateTarget _dateTarget = _EventDateTarget.start;
++  DateTime? _browsedMonth;
+ 
+   // Mention autocomplete
+   MentionAutocompletePopup? _mentionPopup;
+@@ -127,9 +133,8 @@ class _EventEditorScreenState extends ConsumerState<EventEditorScreen> {
+       _repeatEndDate = e.repeatEndDate;
+     } else {
+       // Creating new event
+-      final preset = widget.presetDate;
+-      final now = DateTime.now();
+-      _startDate = preset ?? DateTime(now.year, now.month, now.day);
++      final now = ref.read(clockProvider).now();
++      _startDate = widget.presetDate ?? localDate(now);
+       _endDate = _startDate;
+     }
+ 
+@@ -239,11 +244,23 @@ class _EventEditorScreenState extends ConsumerState<EventEditorScreen> {
+     final theme = Theme.of(context);
+     final colorScheme = theme.colorScheme;
+ 
++    final palette = MediaQuery.sizeOf(context).width >= 600
++        ? _EventEditorPalette(theme.brightness == Brightness.dark)
++        : null;
+     return Scaffold(
++      backgroundColor: palette?.canvas,
+       appBar: AppBar(
+-        title: Text(widget.event == null ? '新建日程' : '编辑日程'),
+-        backgroundColor: colorScheme.tertiaryContainer,
+-        foregroundColor: colorScheme.onTertiaryContainer,
++        title: Text(
++          widget.event == null ? '新建日程' : '编辑日程',
++          style: palette == null ? null : const TextStyle(fontWeight: FontWeight.w600),
++        ),
++        centerTitle: palette == null ? null : true,
++        backgroundColor: palette?.canvas ?? colorScheme.tertiaryContainer,
++        foregroundColor: palette == null
++            ? colorScheme.onTertiaryContainer
++            : colorScheme.onSurface,
++        scrolledUnderElevation: palette == null ? null : 0,
++        surfaceTintColor: palette == null ? null : Colors.transparent,
+         elevation: 0,
+         actions: [
+           if (widget.event != null)
+@@ -253,6 +270,21 @@ class _EventEditorScreenState extends ConsumerState<EventEditorScreen> {
+               onPressed: () =>
+                   IcsExportService.exportAndShareEvents([widget.event!]),
+             ),
++          if (palette != null)
++            FilledButton(
++              key: const ValueKey('v07-event-save'),
++              onPressed: _isLoading ? null : _saveEvent,
++              child: _isLoading
++                  ? SizedBox.square(
++                      dimension: 16,
++                      child: CircularProgressIndicator(
++                        strokeWidth: 2,
++                        color: colorScheme.primary,
++                      ),
++                    )
++                  : const Text('保存'),
++            )
++          else
+           ExpressiveTextButton(
+             onPressed: _isLoading ? null : _saveEvent,
+             child: _isLoading
+@@ -279,36 +311,35 @@ class _EventEditorScreenState extends ConsumerState<EventEditorScreen> {
+       ),
+       body: Form(
+         key: _formKey,
+-        child: SingleChildScrollView(
+-          padding: SpacingEdgeInsets.insets24,
+-          child: Column(
+-            crossAxisAlignment: CrossAxisAlignment.start,
+-            children: [
+-              // Title input
+-              _buildTitleInput(theme),
+-              SpacingGap.gapV24,
+-
+-              // Quick actions
+-              _buildQuickActions(theme, colorScheme),
+-              SpacingGap.gapV24,
+-
+-              // Advanced options
+-              _buildAdvancedOptions(theme, colorScheme),
+-            ],
+-          ),
+-        ),
++        child: palette != null
++            ? _buildExpandedEditor(theme, palette)
++            : SingleChildScrollView(
++                padding: SpacingEdgeInsets.insets24,
++                child: Column(
++                  crossAxisAlignment: CrossAxisAlignment.start,
++                  children: [
++                    _buildTitleInput(),
++                    SpacingGap.gapV24,
++                    _buildQuickActions(theme, colorScheme),
++                    SpacingGap.gapV24,
++                    _buildAdvancedOptions(theme, colorScheme),
++                  ],
++                ),
++              ),
+       ),
+     );
+   }
+ 
+-  Widget _buildTitleInput(ThemeData theme) {
++  Widget _buildTitleInput({_EventEditorPalette? palette}) {
+     return TextFormField(
++      key: const ValueKey('v07-event-title'),
+       controller: _titleController,
+-      autofocus: true,
++      autofocus: palette == null,
+       decoration: InputDecoration(
+         labelText: '日程标题',
+         hintText: '有什么安排？',
+         filled: true,
++        fillColor: palette?.card,
+         border: OutlineInputBorder(borderRadius: BorderRadius.circular(16)),
+         prefixIcon: ScaledIcon(Icons.event),
+       ),
+@@ -318,7 +349,8 @@ class _EventEditorScreenState extends ConsumerState<EventEditorScreen> {
+         }
+         return null;
+       },
+-      maxLines: null,
++      minLines: palette == null ? null : 1,
++      maxLines: palette == null ? null : 2,
+       textCapitalization: TextCapitalization.sentences,
+     );
+   }
+@@ -642,22 +674,7 @@ class _EventEditorScreenState extends ConsumerState<EventEditorScreen> {
+         ),
+         SpacingGap.gapV16,
+ 
+-        // Notes input
+-        Listener(
+-          onPointerUp: (_) => _notesController.notifyPointerUp(),
+-          child: TextFormField(
+-            controller: _notesController,
+-            decoration: InputDecoration(
+-              labelText: '备注（选填）',
+-              hintText: '添加详情，输入 @ 关联待办或笔记',
+-              filled: true,
+-              border: OutlineInputBorder(borderRadius: SpacingBorderRadius.lg),
+-              prefixIcon: ScaledIcon(Icons.notes_outlined),
+-            ),
+-            maxLines: 3,
+-            textCapitalization: TextCapitalization.sentences,
+-          ),
+-        ),
++        _buildNotesField(),
+         SpacingGap.gapV16,
+ 
+         // Backlinks
+@@ -674,7 +691,32 @@ class _EventEditorScreenState extends ConsumerState<EventEditorScreen> {
+     );
+   }
+ 
+-  Widget _buildTagsSection(ThemeData theme, ColorScheme colorScheme) {
++  Widget _buildNotesField({_EventEditorPalette? palette}) => Listener(
++    onPointerUp: (_) => _notesController.notifyPointerUp(),
++    child: TextFormField(
++      key: const ValueKey('v07-event-notes'),
++      controller: _notesController,
++      decoration: InputDecoration(
++        labelText: palette == null ? '备注（选填）' : null,
++        hintText: '添加详情，输入 @ 关联待办或笔记',
++        filled: true,
++        fillColor: palette?.field,
++        border: OutlineInputBorder(
++          borderRadius: SpacingBorderRadius.lg,
++          borderSide: palette == null ? const BorderSide() : BorderSide.none,
++        ),
++        prefixIcon: palette == null ? ScaledIcon(Icons.notes_outlined) : null,
++      ),
++      maxLines: 3,
++      textCapitalization: TextCapitalization.sentences,
++    ),
++  );
++
++  Widget _buildTagsSection(
++    ThemeData theme,
++    ColorScheme colorScheme, {
++    _EventEditorPalette? palette,
++  }) {
+     return Column(
+       crossAxisAlignment: CrossAxisAlignment.start,
+       children: [
+@@ -687,10 +729,13 @@ class _EventEditorScreenState extends ConsumerState<EventEditorScreen> {
+         ),
+         SpacingGap.gapV8,
+         TextField(
++          key: const ValueKey('v07-event-tags'),
+           controller: _tagsController,
+           decoration: InputDecoration(
+             hintText: '输入标签后按回车',
+-            prefixIcon: ScaledIcon(Icons.sell_outlined),
++            filled: palette == null ? null : true,
++            fillColor: palette?.field,
++            prefixIcon: palette == null ? ScaledIcon(Icons.sell_outlined) : null,
+             suffixIcon: ExpressiveIconButton(
+               icon: const Icon(Icons.add),
+               onPressed: () => _addTagsFromInput(_tagsController.text),
+@@ -961,6 +1006,64 @@ class _EventEditorScreenState extends ConsumerState<EventEditorScreen> {
+     );
+   }
+ 
++  void _changeCalendarTarget(_EventDateTarget target) => setState(() {
++    _dateTarget = target;
++    _browsedMonth = null;
++  });
++
++  void _browseCalendarMonth(DateTime month) => setState(() {
++    _browsedMonth = DateTime(month.year, month.month);
++  });
++
++  void _chooseCalendarDate(DateTime date) => setState(() {
++    final day = localDate(date);
++    if (_dateTarget == _EventDateTarget.start) {
++      final end = _endDate;
++      if (end == null || DateUtils.isSameDay(end, _startDate) ||
++          localDate(end).isBefore(day)) {
++        _endDate = day;
++      }
++      _startDate = day;
++    } else {
++      _endDate = day;
++    }
++    _browsedMonth = null;
++  });
++
++  void _setAllDay(bool value) {
++    if (value == _isAllDay) return;
++    setState(() {
++      _isAllDay = value;
++      if (value) {
++        _startTime = null;
++        _endTime = null;
++      }
++    });
++  }
++
++  void _updateExpandedOption(VoidCallback update) => setState(update);
++
++  Future<void> _pickExpandedDate(DateTime today, int firstWeekday) async {
++    final target = _dateTarget;
++    final selected = _calendarDate(today);
++    final (first, last) = _calendarBounds(today);
++    final picked = await showDatePicker(
++      context: context,
++      firstDate: first,
++      lastDate: last,
++      initialDate: selected,
++      currentDate: today,
++      helpText: '选择${target.label}',
++      builder: (context, child) => WeekStartOverride(
++        firstDayOfWeekIndex: firstWeekday,
++        child: child!,
++      ),
++    );
++    if (mounted && picked != null && _dateTarget == target) {
++      _chooseCalendarDate(picked);
++    }
++  }
++
+   Future<void> _selectStartDate() async {
+     final now = ref.read(clockProvider).now();
+     final firstDayOfWeek = ref.read(preferencesStateProvider).firstDayOfWeek;
+diff --git a/lib/screens/expanded_event_editor.dart b/lib/screens/expanded_event_editor.dart
+new file mode 100644
+index 0000000000000000000000000000000000000000..01e44fa63f76038df771f875714fdc4003365d2f
+--- /dev/null
++++ b/lib/screens/expanded_event_editor.dart
+@@ -0,0 +1,742 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++
++part of 'event_editor_screen.dart';
++
++enum _EventDateTarget {
++  start('开始日期'),
++  end('结束日期');
++
++  const _EventDateTarget(this.label);
++  final String label;
++}
++
++// The expanded task editor's V0.6.1 surface roles, local to this screen.
++class _EventEditorPalette {
++  const _EventEditorPalette(this.dark);
++
++  final bool dark;
++  Color get canvas => dark ? const Color(0xff15151d) : const Color(0xfffbfaff);
++  Color get card => dark ? const Color(0xff1e1e28) : Colors.white;
++  Color get outline => dark ? const Color(0xff393947) : const Color(0xffe4e4ee);
++  Color get field => dark ? const Color(0xff272733) : const Color(0xfff6f6fb);
++  Color get track => dark ? const Color(0xff2b2b39) : const Color(0xfff0f1f8);
++  Color get active => dark ? const Color(0xff404c7b) : const Color(0xffe2e6ff);
++  Color get onActive => dark ? const Color(0xffedf0ff) : const Color(0xff273568);
++  Color get marker => dark ? const Color(0xff77b9ff) : const Color(0xff1f72d3);
++}
++
++const _eventWeekdays = ['日', '一', '二', '三', '四', '五', '六'];
++String _eventDayLabel(DateTime day) => '${day.month}月${day.day}日';
++String _eventDateLabel(DateTime day) =>
++    '${_eventDayLabel(day)} 周${_eventWeekdays[day.weekday % 7]}';
++
++extension _ExpandedEventEditor on _EventEditorScreenState {
++  DateTime _calendarDate(DateTime today) {
++    final start = localDate(_startDate ?? today);
++    if (_dateTarget == _EventDateTarget.start) return start;
++    final end = localDate(_endDate ?? start);
++    return end.isBefore(start) ? start : end;
++  }
++
++  (DateTime, DateTime) _calendarBounds(DateTime today) {
++    final selected = _calendarDate(today);
++    final start = localDate(_startDate ?? today);
++    if (_dateTarget == _EventDateTarget.end) {
++      final last = addLocalDays(start, 1825);
++      return (start, selected.isAfter(last) ? selected : last);
++    }
++    final first = addLocalDays(today, -365);
++    final last = addLocalDays(today, 1825);
++    return (
++      selected.isBefore(first) ? selected : first,
++      selected.isAfter(last) ? selected : last,
++    );
++  }
++
++  Widget _buildExpandedEditor(ThemeData theme, _EventEditorPalette palette) {
++    final today = localDate(ref.watch(localNowProvider));
++    final firstWeekday = ref.watch(
++      preferencesStateProvider.select((p) => p.firstDayOfWeek),
++    );
++    final system24Hour = MediaQuery.alwaysUse24HourFormatOf(context);
++    final use24Hour = ref.watch(
++      preferencesStateProvider.select((p) => p.resolveUse24Hour(system24Hour)),
++    );
++    final selected = _calendarDate(today);
++    final (first, last) = _calendarBounds(today);
++    return SafeArea(
++      top: false,
++      minimum: const EdgeInsets.fromLTRB(16, 8, 16, 12),
++      child: LayoutBuilder(
++        builder: (context, size) {
++          // Also keep the title reachable in a very short keyboard viewport.
++          final short = size.maxHeight < 180;
++          final title = _buildTitleInput(palette: palette);
++          final panels = Row(
++            crossAxisAlignment: CrossAxisAlignment.stretch,
++            children: [
++              Expanded(
++                flex: 106,
++                child: _EventEditorPanel(
++                  key: const ValueKey('v07-event-properties'),
++                  palette: palette,
++                  child: _expandedFields(theme, palette, today, use24Hour),
++                ),
++              ),
++              const SizedBox(width: 14),
++              Expanded(
++                flex: 100,
++                child: _EventEditorPanel(
++                  key: const ValueKey('v07-event-calendar'),
++                  palette: palette,
++                  child: _EventCalendar(
++                    palette: palette,
++                    today: today,
++                    selected: selected,
++                    month: _browsedMonth ?? DateTime(selected.year, selected.month),
++                    firstDate: first,
++                    lastDate: last,
++                    firstWeekday: firstWeekday,
++                    target: _dateTarget,
++                    editingId: widget.event?.id,
++                    use24Hour: use24Hour,
++                    onBrowse: _browseCalendarMonth,
++                    onPick: _chooseCalendarDate,
++                    onOpenPicker: () => _pickExpandedDate(today, firstWeekday),
++                  ),
++                ),
++              ),
++            ],
++          );
++          return SingleChildScrollView(
++            primary: false,
++            physics: short ? null : const NeverScrollableScrollPhysics(),
++            child: SizedBox(
++              height: short ? 360 : size.maxHeight,
++              child: Column(
++                crossAxisAlignment: CrossAxisAlignment.stretch,
++                children: [
++                  title,
++                  const SizedBox(height: 14),
++                  Expanded(child: panels),
++                ],
++              ),
++            ),
++          );
++        },
++      ),
++    );
++  }
++
++  Widget _expandedFields(
++    ThemeData theme,
++    _EventEditorPalette palette,
++    DateTime today,
++    bool use24Hour,
++  ) {
++    final colors = theme.colorScheme;
++    final start = localDate(_startDate ?? today);
++    final end = localDate(_endDate ?? start);
++    final sameDay = DateUtils.isSameDay(start, end);
++    final location = _locationController.text.trim();
++    final heading = theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700);
++    final chipTheme = theme.chipTheme.copyWith(
++      backgroundColor: palette.field,
++      selectedColor: palette.active,
++      side: BorderSide(color: palette.outline),
++      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
++    );
++    String timeLabel(TimeOfDay? time) => time == null
++        ? '未设置'
++        : DateFormatters.formatTimeOfDay(time.hour, time.minute, use24Hour: use24Hour);
++    Widget tile({
++      required String label,
++      required String value,
++      required IconData icon,
++      required VoidCallback onTap,
++      bool selected = false,
++      VoidCallback? onClear,
++      required String keyName,
++    }) => _EventEditorControl(
++      key: ValueKey(keyName),
++      palette: palette,
++      label: label,
++      value: value,
++      icon: icon,
++      selected: selected,
++      onTap: onTap,
++      onClear: onClear,
++    );
++    Widget row(String label, String value, IconData icon, VoidCallback onTap, [
++      VoidCallback? onClear,
++    ]) => _EventEditorControl(
++      palette: palette,
++      label: label,
++      value: value,
++      icon: icon,
++      onTap: onTap,
++      onClear: onClear,
++      compact: true,
++    );
++    Widget divider() => Divider(height: 1, color: palette.outline);
++
++    return Column(
++      crossAxisAlignment: CrossAxisAlignment.stretch,
++      children: [
++        Text('日期与时间', style: heading),
++        const SizedBox(height: 7),
++        Material(
++          color: palette.track,
++          borderRadius: BorderRadius.circular(12),
++          child: Padding(
++            padding: const EdgeInsets.all(3),
++            child: Row(
++              children: [
++                for (final (allDay, label) in [(true, '全天'), (false, '按时间')])
++                  Expanded(
++                    child: Semantics(
++                      selected: _isAllDay == allDay,
++                      child: TextButton(
++                        style: TextButton.styleFrom(
++                          foregroundColor: _isAllDay == allDay
++                              ? palette.onActive
++                              : colors.onSurfaceVariant,
++                          backgroundColor: _isAllDay == allDay ? palette.active : Colors.transparent,
++                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
++                          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 7),
++                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
++                          minimumSize: const Size(0, 36),
++                        ),
++                        onPressed: () => _setAllDay(allDay),
++                        child: Text(label, textAlign: TextAlign.center),
++                      ),
++                    ),
++                  ),
++              ],
++            ),
++          ),
++        ),
++        const SizedBox(height: 8),
++        _EventFieldPair(
++          leading: tile(
++            keyName: 'v07-event-start-date',
++            label: _EventDateTarget.start.label,
++            value: _eventDateLabel(start),
++            icon: Icons.event_outlined,
++            selected: _dateTarget == _EventDateTarget.start,
++            onTap: () => _changeCalendarTarget(_EventDateTarget.start),
++          ),
++          trailing: tile(
++            keyName: 'v07-event-end-date',
++            label: _EventDateTarget.end.label,
++            value: sameDay ? '同一天' : _eventDateLabel(end),
++            icon: Icons.event_outlined,
++            selected: _dateTarget == _EventDateTarget.end,
++            onTap: () => _changeCalendarTarget(_EventDateTarget.end),
++            onClear: sameDay ? null : () => _updateExpandedOption(() {
++              _endDate = _startDate;
++              if (_dateTarget == _EventDateTarget.end) _browsedMonth = null;
++            }),
++          ),
++        ),
++        if (!_isAllDay) ...[
++          const SizedBox(height: 8),
++          _EventFieldPair(
++            leading: tile(
++              keyName: 'v07-event-start-time',
++              label: '开始时间',
++              value: timeLabel(_startTime),
++              icon: Icons.schedule_outlined,
++              onTap: _selectStartTime,
++              onClear: _startTime == null ? null : () => _updateExpandedOption(() => _startTime = null),
++            ),
++            trailing: tile(
++              keyName: 'v07-event-end-time',
++              label: '结束时间',
++              value: timeLabel(_endTime),
++              icon: Icons.schedule_outlined,
++              onTap: _selectEndTime,
++              onClear: _endTime == null ? null : () => _updateExpandedOption(() => _endTime = null),
++            ),
++          ),
++        ],
++        const SizedBox(height: 10),
++        divider(),
++        row('地点', location.isEmpty ? '添加地点' : location,
++            Icons.location_on_outlined, _showLocationDialog,
++            location.isEmpty ? null : () => _updateExpandedOption(_locationController.clear)),
++        divider(),
++        row('优先级', const {'low': '低', 'medium': '中', 'high': '高'}[_priority] ?? '无',
++            Icons.flag_outlined, _showPrioritySelector,
++            _priority == 'none' ? null : () => _updateExpandedOption(() => _priority = 'none')),
++        divider(),
++        row('提醒', _reminderOffsetsMinutes.length != 1
++            ? _getReminderLabel()
++            : _reminderOffsetsMinutes.single == 0
++                ? '开始时'
++                : formatMinutesReadable(_reminderOffsetsMinutes.single),
++            Icons.notifications_outlined, _showAddReminderDialog,
++            _reminderOffsetsMinutes.isEmpty ? null : () => _updateExpandedOption(() => _reminderOffsetsMinutes = [])),
++        divider(),
++        row('重复', _getRepeatLabel(), Icons.repeat_outlined, _showRepeatSelector,
++            _repeatType == 'none' ? null : () => _updateExpandedOption(() {
++              _repeatType = 'none';
++              _repeatInterval = 1;
++              _repeatDays = [];
++              _repeatEndDate = null;
++            })),
++        divider(),
++        const SizedBox(height: 10),
++        Wrap(
++          spacing: 7,
++          crossAxisAlignment: WrapCrossAlignment.center,
++          children: [
++            Text('备注', style: heading),
++            Text('选填', style: theme.textTheme.bodySmall?.copyWith(color: colors.onSurfaceVariant)),
++          ],
++        ),
++        const SizedBox(height: 6),
++        _buildNotesField(palette: palette),
++        const SizedBox(height: 10),
++        Theme(
++          data: theme.copyWith(chipTheme: chipTheme),
++          child: Column(
++            crossAxisAlignment: CrossAxisAlignment.stretch,
++            children: [
++              _buildTagsSection(theme, colors, palette: palette),
++              const SizedBox(height: 10),
++              _buildFolderSelection(theme, colors),
++              if (widget.event != null) ...[
++                const SizedBox(height: 10),
++                BacklinksSection(itemId: widget.event!.id, itemType: 'event'),
++              ],
++            ],
++          ),
++        ),
++      ],
++    );
++  }
++}
++
++class _EventEditorPanel extends StatelessWidget {
++  const _EventEditorPanel({super.key, required this.palette, required this.child});
++
++  final _EventEditorPalette palette;
++  final Widget child;
++
++  @override
++  Widget build(BuildContext context) => Material(
++    color: palette.card,
++    shape: RoundedRectangleBorder(
++      borderRadius: BorderRadius.circular(22),
++      side: BorderSide(color: palette.outline),
++    ),
++    clipBehavior: Clip.antiAlias,
++    child: SingleChildScrollView(
++      primary: false,
++      padding: const EdgeInsets.all(15),
++      child: child,
++    ),
++  );
++}
++
++class _EventFieldPair extends StatelessWidget {
++  const _EventFieldPair({required this.leading, required this.trailing});
++  final Widget leading;
++  final Widget trailing;
++
++  @override
++  Widget build(BuildContext context) => LayoutBuilder(
++    builder: (context, size) {
++      if (size.maxWidth < 220 || MediaQuery.textScalerOf(context).scale(14) > 21) {
++        return Column(
++          crossAxisAlignment: CrossAxisAlignment.stretch,
++          children: [leading, const SizedBox(height: 6), trailing],
++        );
++      }
++      return IntrinsicHeight(
++        child: Row(
++          crossAxisAlignment: CrossAxisAlignment.stretch,
++          children: [Expanded(child: leading), const SizedBox(width: 8), Expanded(child: trailing)],
++        ),
++      );
++    },
++  );
++}
++
++class _EventEditorControl extends StatelessWidget {
++  const _EventEditorControl({
++    super.key,
++    required this.palette,
++    required this.label,
++    required this.value,
++    required this.icon,
++    required this.onTap,
++    this.onClear,
++    this.selected = false,
++    this.compact = false,
++  });
++
++  final _EventEditorPalette palette;
++  final String label;
++  final String value;
++  final IconData icon;
++  final VoidCallback onTap;
++  final VoidCallback? onClear;
++  final bool selected;
++  final bool compact;
++
++  @override
++  Widget build(BuildContext context) {
++    final theme = Theme.of(context);
++    final colors = theme.colorScheme;
++    final foreground = selected ? palette.onActive : colors.onSurface;
++    final secondary = selected ? palette.onActive : colors.onSurfaceVariant;
++    final radius = BorderRadius.circular(compact ? 6 : 11);
++    Widget body;
++    if (compact) {
++      body = Row(
++        children: [
++          Icon(icon, size: 16, color: secondary),
++          const SizedBox(width: 7),
++          Expanded(child: Text(label)),
++          const SizedBox(width: 4),
++          Flexible(child: Text(value, maxLines: 2, overflow: TextOverflow.ellipsis,
++              textAlign: TextAlign.end, style: TextStyle(color: secondary))),
++          const SizedBox(width: 3),
++          Icon(Icons.chevron_right, size: 17, color: secondary),
++        ],
++      );
++    } else {
++      body = Column(
++        mainAxisSize: MainAxisSize.min,
++        crossAxisAlignment: CrossAxisAlignment.start,
++        children: [
++          Text(label, style: theme.textTheme.labelSmall?.copyWith(color: secondary)),
++          const SizedBox(height: 2),
++          Row(
++            children: [
++              Expanded(child: Text(value, style: TextStyle(
++                color: foreground, fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
++              ))),
++              if (onClear == null) Icon(icon, size: 15, color: secondary),
++            ],
++          ),
++        ],
++      );
++    }
++    return Material(
++      color: compact ? Colors.transparent : selected ? palette.active : palette.field,
++      shape: RoundedRectangleBorder(
++        borderRadius: radius,
++        side: compact || selected ? BorderSide.none : BorderSide(color: palette.outline),
++      ),
++      child: Row(
++        children: [
++          Expanded(
++            child: Semantics(
++              button: true,
++              selected: compact ? null : selected,
++              child: Tooltip(
++                message: '$label：$value',
++                child: InkWell(
++                  onTap: onTap,
++                  borderRadius: radius,
++                  child: ConstrainedBox(
++                    constraints: BoxConstraints(minHeight: compact ? 38 : 48),
++                    child: Padding(
++                      padding: EdgeInsets.symmetric(horizontal: compact ? 2 : 8, vertical: 6),
++                      child: body,
++                    ),
++                  ),
++                ),
++              ),
++            ),
++          ),
++          if (onClear != null)
++            IconButton(
++              onPressed: onClear,
++              tooltip: '清除$label',
++              color: secondary,
++              iconSize: 16,
++              constraints: const BoxConstraints(minWidth: 34, minHeight: 38),
++              padding: EdgeInsets.zero,
++              icon: const Icon(Icons.close),
++            ),
++        ],
++      ),
++    );
++  }
++}
++
++// Project recurring occurrences once for the month, then index them by the
++// same local-day overlap rule used in the rest of the app. Hidden by editor ID
++// after projection so an override still suppresses the parent occurrence.
++final _eventEditorDaysProvider = Provider.autoDispose.family<
++    Map<DateTime, List<Event>>, (DateTime, int, String?)>((ref, range) {
++  final (first, length, editingId) = range;
++  final occurrences = eventsForLocalDateRange(ref.watch(eventsProvider), first, length)
++      .where((event) => event.id != editingId)
++      .toList(growable: false);
++  return {
++    for (var i = 0; i < length; i++)
++      addLocalDays(first, i): occurrences
++          .where((event) => eventOccurrenceOnLocalDate(event, addLocalDays(first, i)))
++          .toList(growable: false),
++  };
++});
++
++class _EventCalendar extends ConsumerWidget {
++  const _EventCalendar({
++    required this.palette,
++    required this.today,
++    required this.selected,
++    required this.month,
++    required this.firstDate,
++    required this.lastDate,
++    required this.firstWeekday,
++    required this.target,
++    required this.editingId,
++    required this.use24Hour,
++    required this.onBrowse,
++    required this.onPick,
++    required this.onOpenPicker,
++  });
++
++  final _EventEditorPalette palette;
++  final DateTime today, selected, month, firstDate, lastDate;
++  final int firstWeekday;
++  final _EventDateTarget target;
++  final String? editingId;
++  final bool use24Hour;
++  final ValueChanged<DateTime> onBrowse, onPick;
++  final VoidCallback onOpenPicker;
++
++  @override
++  Widget build(BuildContext context, WidgetRef ref) {
++    final theme = Theme.of(context);
++    final colors = theme.colorScheme;
++    final firstDay = firstWeekday >= 0 && firstWeekday <= 7 ? firstWeekday % 7 : 1;
++    final leading = (month.weekday - firstDay) % 7;
++    final weeks = (leading + DateUtils.getDaysInMonth(month.year, month.month) + 6) ~/ 7;
++    final start = addLocalDays(month, -leading);
++    final days = ref.watch(_eventEditorDaysProvider((start, weeks * 7, editingId)));
++    final status = ref.watch(eventsLoadStateProvider);
++    final appointments = days[selected] ??
++        ref.watch(_eventEditorDaysProvider((selected, 1, editingId)))[selected]!;
++    final monthText = '${month.year}年${month.month}月';
++    final previous = DateTime(month.year, month.month - 1);
++    final next = DateTime(month.year, month.month + 1);
++    final rowHeight = 36.0 + (MediaQuery.textScalerOf(context).scale(14) - 14).clamp(0.0, 18.0).toDouble();
++
++    Widget nav(String label, IconData icon, VoidCallback? action) => IconButton(
++      tooltip: label,
++      onPressed: action,
++      iconSize: 18,
++      style: IconButton.styleFrom(
++        backgroundColor: palette.field,
++        minimumSize: const Size.square(36),
++        padding: EdgeInsets.zero,
++        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
++      ),
++      icon: Icon(icon),
++    );
++    return Column(
++      crossAxisAlignment: CrossAxisAlignment.stretch,
++      children: [
++        Wrap(
++          alignment: WrapAlignment.spaceBetween,
++          crossAxisAlignment: WrapCrossAlignment.center,
++          spacing: 4,
++          children: [
++            TextButton(
++              onPressed: onOpenPicker,
++              style: TextButton.styleFrom(padding: EdgeInsets.zero,
++                  foregroundColor: colors.onSurface, minimumSize: const Size(0, 40)),
++              child: Tooltip(
++                message: '按年月选择${target.label}',
++                child: Text(monthText, style: theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w700)),
++              ),
++            ),
++            Wrap(
++              crossAxisAlignment: WrapCrossAlignment.center,
++              spacing: 2,
++              children: [
++                TextButton(onPressed: () => onBrowse(today), child: const Text('今天')),
++                nav('上个月', Icons.chevron_left, previous.year >= 1 ? () => onBrowse(previous) : null),
++                nav('下个月', Icons.chevron_right, next.year <= 9999 ? () => onBrowse(next) : null),
++              ],
++            ),
++          ],
++        ),
++        const SizedBox(height: 6),
++        Row(
++          children: [
++            for (var i = 0; i < 7; i++)
++              Expanded(child: Text(_eventWeekdays[(firstDay + i) % 7],
++                style: theme.textTheme.labelSmall?.copyWith(color: colors.onSurfaceVariant),
++                textAlign: TextAlign.center)),
++          ],
++        ),
++        const SizedBox(height: 4),
++        for (var week = 0; week < weeks; week++)
++          Row(
++            children: [
++              for (var i = 0; i < 7; i++)
++                Expanded(child: _day(context, addLocalDays(start, week * 7 + i), days, rowHeight)),
++            ],
++          ),
++        const SizedBox(height: 8),
++        Wrap(
++          alignment: WrapAlignment.spaceBetween,
++          crossAxisAlignment: WrapCrossAlignment.center,
++          spacing: 4,
++          runSpacing: 4,
++          children: [
++            Row(mainAxisSize: MainAxisSize.min, children: [
++              _EventDot(palette.marker), const SizedBox(width: 5),
++              Text('有日程', style: theme.textTheme.bodySmall),
++            ]),
++            Text('正在选${target.label}', style: theme.textTheme.labelMedium?.copyWith(color: colors.primary)),
++          ],
++        ),
++        const SizedBox(height: 12),
++        Divider(height: 1, color: palette.outline),
++        const SizedBox(height: 12),
++        Row(
++          children: [
++            Expanded(child: Text('${_eventDayLabel(selected)}已有安排',
++              key: const ValueKey('v07-event-agenda-heading'),
++              style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700))),
++            if (appointments.isNotEmpty || (!status.isLoading && !status.hasError))
++              DecoratedBox(
++                decoration: BoxDecoration(color: palette.field, borderRadius: BorderRadius.circular(20)),
++                child: Padding(
++                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
++                  child: Text('${appointments.length} 项', style: theme.textTheme.labelSmall),
++                ),
++              ),
++          ],
++        ),
++        if (status.hasError || (status.isLoading && appointments.isEmpty) || appointments.isEmpty)
++          Padding(
++            padding: const EdgeInsets.symmetric(vertical: 14),
++            child: Text(status.hasError ? '暂时无法加载日程' : status.isLoading ? '正在加载日程…' : '当天暂无日程',
++              style: theme.textTheme.bodySmall?.copyWith(color: colors.onSurfaceVariant)),
++          ),
++        for (final (index, event) in appointments.indexed) ...[
++          if (index != 0) Divider(height: 1, color: palette.outline),
++          _appointment(context, event),
++        ],
++      ],
++    );
++  }
++
++  Widget _day(BuildContext context, DateTime day, Map<DateTime, List<Event>> days, double height) {
++    final theme = Theme.of(context);
++    final colors = theme.colorScheme;
++    final active = DateUtils.isSameDay(day, selected);
++    final current = DateUtils.isSameDay(day, today);
++    final valid = !day.isBefore(firstDate) && !day.isAfter(lastDate);
++    final inMonth = DateUtils.isSameMonth(day, month);
++    final marked = days[day]?.isNotEmpty ?? false;
++    final ink = active ? palette.onActive : current ? colors.primary : valid && inMonth
++        ? colors.onSurface : colors.onSurfaceVariant;
++    return SizedBox(
++      height: height,
++      child: Padding(
++        padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 2),
++        child: Semantics(
++          label: '${day.year}年${_eventDateLabel(day)}${marked ? '，有日程' : ''}',
++          button: true,
++          selected: active,
++          enabled: valid,
++          child: Material(
++            color: active ? palette.active : Colors.transparent,
++            shape: RoundedRectangleBorder(
++              borderRadius: BorderRadius.circular(10),
++              side: current && !active ? BorderSide(color: palette.outline) : BorderSide.none,
++            ),
++            child: InkWell(
++              key: ValueKey('v07-event-day-${day.year}-${day.month}-${day.day}'),
++              onTap: valid ? () => onPick(day) : null,
++              borderRadius: BorderRadius.circular(10),
++              child: ExcludeSemantics(
++                child: Opacity(
++                  opacity: valid ? 1 : 0.55,
++                  child: Stack(
++                    alignment: Alignment.center,
++                    children: [
++                      Padding(
++                        padding: EdgeInsets.fromLTRB(2, 1, 2, marked ? 5 : 1),
++                        child: FittedBox(fit: BoxFit.scaleDown, child: Text('${day.day}',
++                          style: theme.textTheme.bodyMedium?.copyWith(color: ink,
++                            fontWeight: active ? FontWeight.w700 : FontWeight.w500))),
++                      ),
++                      if (marked) Positioned(bottom: 2, child: _EventDot(active ? palette.onActive : palette.marker, size: 3.5)),
++                    ],
++                  ),
++                ),
++              ),
++            ),
++          ),
++        ),
++      ),
++    );
++  }
++
++  Widget _appointment(BuildContext context, Event event) {
++    final theme = Theme.of(context);
++    final colors = theme.colorScheme;
++    final start = eventLocalStart(event);
++    final end = eventLocalEnd(event);
++    final withEnd = eventHasExplicitEnd(event);
++    final spansDays = withEnd && !DateUtils.isSameDay(start, end);
++    final location = event.location?.trim();
++    final details = [
++      if (spansDays) '${_eventDayLabel(start)}–${_eventDayLabel(end)}',
++      if (location != null && location.isNotEmpty) location,
++    ].join(' · ');
++    String time(DateTime day) => DateFormatters.formatTimeOfDay(day.hour, day.minute, use24Hour: use24Hour);
++    final timeLabel = event.isAllDay ? '全天' : !withEnd ? time(start)
++        : spansDays && !DateUtils.isSameDay(start, selected) && !DateUtils.isSameDay(end, selected) ? '跨天'
++        : spansDays && DateUtils.isSameDay(start, selected) ? '${time(start)} 开始'
++        : spansDays ? '${time(end)} 结束' : '${time(start)}–${time(end)}';
++    final eventColor = event.color ?? event.sourceCalendarColor;
++    return Padding(
++      padding: const EdgeInsets.symmetric(vertical: 10),
++      child: Row(
++        crossAxisAlignment: CrossAxisAlignment.start,
++        children: [
++          Padding(padding: const EdgeInsets.only(top: 7),
++            child: _EventDot(eventColor == null ? palette.marker : Color(eventColor))),
++          const SizedBox(width: 7),
++          Expanded(
++            child: Column(
++              crossAxisAlignment: CrossAxisAlignment.start,
++              children: [
++                Text(event.text, style: theme.textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w600)),
++                if (details.isNotEmpty) Text(details, style: theme.textTheme.bodySmall?.copyWith(color: colors.onSurfaceVariant)),
++              ],
++            ),
++          ),
++          const SizedBox(width: 6),
++          Flexible(child: Text(timeLabel, textAlign: TextAlign.end,
++            style: theme.textTheme.labelMedium?.copyWith(color: colors.onSurfaceVariant))),
++        ],
++      ),
++    );
++  }
++}
++
++class _EventDot extends StatelessWidget {
++  const _EventDot(this.color, {this.size = 5});
++  final Color color;
++  final double size;
++
++  @override
++  Widget build(BuildContext context) => DecoratedBox(
++    decoration: BoxDecoration(color: color, shape: BoxShape.circle),
++    child: SizedBox.square(dimension: size),
++  );
++}
+diff --git a/test/v051_editor_option_picker_test.dart b/test/v051_editor_option_picker_test.dart
+index 533ec67c8c2761715556fa4dc52eddaf7e392ba6..e47454af424048b172252d6e3334239018798e67 100644
+--- a/test/v051_editor_option_picker_test.dart
++++ b/test/v051_editor_option_picker_test.dart
+@@ -180,7 +180,11 @@ void main() {
+     testWidgets('$name repeat sheet already scrolls in compact landscape', (
+       tester,
+     ) async {
+-      await _pumpEditor(tester, editors[name]!, size: const Size(720, 390));
++      await _pumpEditor(
++        tester,
++        editors[name]!,
++        size: name == 'event' ? const Size(560, 390) : const Size(720, 390),
++      );
+       await _tap(
+         tester,
+         name == 'task' ? find.text('重复') : find.byIcon(Icons.repeat_outlined),
+@@ -194,12 +198,13 @@ void main() {
+     testWidgets('${entry.key} priority choices fit a compact landscape', (
+       tester,
+     ) async {
+-      // The expanded task editor sets priority directly; keep exercising the
+-      // original priority sheet in a compact-height, narrow task window.
++      // Keep exercising the original priority entry in the compact editors.
+       await _pumpEditor(
+         tester,
+         entry.value,
+-        size: entry.key == 'task' ? const Size(560, 390) : const Size(720, 390),
++        size: entry.key == 'legacy task'
++            ? const Size(720, 390)
++            : const Size(560, 390),
+       );
+       await _tap(tester, find.text('优先级：无'));
+       await _selectSheetOption(tester, find.text('高'));
+diff --git a/test/v07_event_editor_test.dart b/test/v07_event_editor_test.dart
+new file mode 100644
+index 0000000000000000000000000000000000000000..b75b352cb0a88b0272a40d078d84522b990ea321
+--- /dev/null
++++ b/test/v07_event_editor_test.dart
+@@ -0,0 +1,183 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++
++import 'package:flutter/material.dart';
++import 'package:flutter_riverpod/flutter_riverpod.dart';
++import 'package:flutter_test/flutter_test.dart';
++import 'package:intl/date_symbol_data_local.dart';
++import 'package:trudido/models/event.dart';
++import 'package:trudido/models/folder.dart';
++import 'package:trudido/providers/app_providers.dart';
++import 'package:trudido/providers/clock.dart';
++import 'package:trudido/providers/notes_providers.dart';
++import 'package:trudido/screens/event_editor_screen.dart';
++import 'package:trudido/services/folder_provider.dart';
++import 'package:trudido/utils/state_notifiers.dart';
++
++const _wide = Size(680, 736);
++const _compact = Size(360, 736);
++final _today = DateTime(2026, 12, 19);
++final _events = stateProvider<List<Event>>([]);
++
++class _Folders extends FolderNotifier {
++  @override
++  AsyncValue<List<Folder>> build() => const AsyncData([]);
++}
++
++Finder _key(String name) => find.byKey(ValueKey('v07-event-$name'));
++Finder _day(int value) => _key('day-2026-12-$value');
++Finder _field(String name) => find.descendant(
++  of: _key(name),
++  matching: find.byType(EditableText),
++);
++
++Future<ProviderContainer> _mount(
++  WidgetTester tester, {
++  Event? editing,
++  List<Event> events = const [],
++  Size size = _wide,
++  Brightness brightness = Brightness.light,
++  double scale = 1.0,
++}) async {
++  tester.view.devicePixelRatio = 1;
++  tester.view.physicalSize = size;
++  addTearDown(tester.view.resetDevicePixelRatio);
++  addTearDown(tester.view.resetPhysicalSize);
++  addTearDown(tester.view.resetViewInsets);
++  final container = ProviderContainer(
++    overrides: [
++      clockProvider.overrideWithValue(FixedClock(_today)),
++      folderNotifierProvider.overrideWith(_Folders.new),
++      eventsProvider.overrideWithBuild((ref, _) => ref.watch(_events)),
++      eventsLoadStateProvider.overrideWithValue(const AsyncData(null)),
++      tasksProvider.overrideWithBuild((ref, _) => const []),
++      notesProvider.overrideWithBuild((ref, _) => const []),
++    ],
++  );
++  addTearDown(container.dispose);
++  container.read(_events.notifier).update(events);
++  await tester.pumpWidget(
++    UncontrolledProviderScope(
++      container: container,
++      child: MaterialApp(
++        theme: ThemeData(brightness: brightness),
++        builder: (context, child) => MediaQuery(
++          data: MediaQuery.of(context).copyWith(
++            textScaler: TextScaler.linear(scale),
++            alwaysUse24HourFormat: true,
++          ),
++          child: child!,
++        ),
++        home: EventEditorScreen(event: editing, presetDate: _today),
++      ),
++    ),
++  );
++  await tester.pumpAndSettle();
++  return container;
++}
++
++Future<void> _tap(WidgetTester tester, Finder target) async {
++  await tester.ensureVisible(target);
++  await tester.pumpAndSettle();
++  await tester.tap(target);
++  await tester.pumpAndSettle();
++}
++
++Event _allDay(String title, int start, int end, {bool deleted = false}) => Event(
++  text: title,
++  startDateTime: DateTime.utc(2026, 12, start),
++  endDateTime: DateTime.utc(2026, 12, end),
++  isDeleted: deleted,
++  folderId: '',
++);
++
++void main() {
++  setUpAll(() => initializeDateFormatting('zh_CN'));
++
++  testWidgets('calendar switches start and end; month browsing does not edit', (tester) async {
++    await _mount(tester);
++    expect(tester.getTopLeft(_key('properties')).dx,
++        lessThan(tester.getTopLeft(_key('calendar')).dx));
++    expect(tester.getBottomRight(_key('title')).dy,
++        lessThan(tester.getTopLeft(_key('calendar')).dy));
++    expect(tester.widget<EditableText>(_field('title')).focusNode.hasFocus, isFalse);
++    expect(find.text('正在选开始日期'), findsOneWidget);
++
++    await _tap(tester, _day(21));
++    expect(find.text('12月21日 周一'), findsOneWidget);
++    expect(find.text('同一天'), findsOneWidget);
++    expect(find.text('12月21日已有安排'), findsOneWidget);
++    await _tap(tester, find.byTooltip('下个月'));
++    expect(find.text('2027年1月'), findsOneWidget);
++    expect(find.text('12月21日已有安排'), findsOneWidget);
++    await _tap(tester, find.text('今天'));
++    expect(find.text('2026年12月'), findsOneWidget);
++    expect(find.text('12月21日 周一'), findsOneWidget);
++
++    await _tap(tester, _key('end-date'));
++    expect(find.text('正在选结束日期'), findsOneWidget);
++    expect(tester.widget<InkWell>(_day(20)).onTap, isNull);
++    await _tap(tester, _day(22));
++    expect(find.text('12月22日 周二'), findsOneWidget);
++    expect(find.text('12月22日已有安排'), findsOneWidget);
++    await _tap(tester, find.byTooltip('清除结束日期'));
++    expect(find.text('同一天'), findsOneWidget);
++    expect(find.text('12月21日已有安排'), findsOneWidget);
++  });
++
++  testWidgets('edit excludes itself, projects repeating events and refreshes the agenda', (tester) async {
++    final editing = _allDay('正在编辑', 19, 19);
++    final spanning = _allDay('跨天安排', 18, 20);
++    final daily = Event(
++      text: '每天晨会',
++      startDateTime: DateTime(2026, 12, 18, 9),
++      endDateTime: DateTime(2026, 12, 18, 10),
++      repeatType: 'daily',
++    );
++    final container = await _mount(
++      tester,
++      editing: editing,
++      events: [editing, spanning, daily, _allDay('已删除', 19, 19, deleted: true)],
++    );
++    final agenda = _key('calendar');
++    Finder appointment(String label) => find.descendant(of: agenda, matching: find.text(label));
++    expect(find.byTooltip('导出为 .ics 文件'), findsOneWidget);
++    expect(appointment('正在编辑'), findsNothing);
++    expect(appointment('已删除'), findsNothing);
++    expect(appointment('跨天安排'), findsOneWidget);
++    expect(appointment('每天晨会'), findsOneWidget);
++    expect(appointment('2 项'), findsOneWidget);
++    await _tap(tester, _day(21));
++    expect(appointment('跨天安排'), findsNothing);
++    expect(appointment('每天晨会'), findsOneWidget);
++    container.read(_events.notifier).update([]);
++    await tester.pumpAndSettle();
++    expect(appointment('当天暂无日程'), findsOneWidget);
++  });
++
++  testWidgets('all-day controls, dark large text and fold retain the same draft', (tester) async {
++    await _mount(tester, brightness: Brightness.dark, scale: 1.5);
++    expect(tester.widget<Scaffold>(find.byType(Scaffold).first).backgroundColor,
++        const Color(0xff15151d));
++    expect(_key('start-time'), findsNothing);
++    await _tap(tester, find.text('按时间'));
++    expect(_key('start-time'), findsOneWidget);
++    await _tap(tester, find.text('全天'));
++    expect(_key('start-time'), findsNothing);
++    await tester.enterText(_field('title'), '不丢失的日程草稿');
++    await tester.pumpAndSettle();
++    tester.view.viewInsets = const FakeViewPadding(bottom: 490);
++    await tester.pumpAndSettle();
++    expect(_key('save').hitTestable(), findsOneWidget);
++    expect(tester.takeException(), isNull);
++    tester.view.resetViewInsets();
++    tester.view.physicalSize = _compact;
++    await tester.pumpAndSettle();
++    expect(_key('calendar'), findsNothing);
++    expect(tester.widget<EditableText>(_field('title')).controller.text, '不丢失的日程草稿');
++    tester.view.physicalSize = _wide;
++    await tester.pumpAndSettle();
++    expect(_key('calendar'), findsOneWidget);
++    expect(tester.widget<EditableText>(_field('title')).controller.text, '不丢失的日程草稿');
++    expect(tester.takeException(), isNull);
++  });
++}
