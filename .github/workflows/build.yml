@@ -69,7 +69,7 @@ jobs:
         shell: bash
         run: |
           patch="$GITHUB_WORKSPACE/delivery/v07.patch"
-          printf '%s  %s\n' '86fc661bf3351b4ccadbab310188bec85b027260c91de5fc8fc3c0acfab28c42' "$patch" | sha256sum -c -
+          printf '%s  %s\n' 'f0d2af2b23bf752fee27058ad982203db91a706498e7bbf4fe52141cfd25deed' "$patch" | sha256sum -c -
           git apply --check "$patch"
           git apply "$patch"
       - name: Set and verify V0.7 app metadata
