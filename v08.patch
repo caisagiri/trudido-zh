@@ -1,0 +1,697 @@
+diff --git a/lib/screens/event_editor_screen.dart b/lib/screens/event_editor_screen.dart
+index 2fd94c196b87daeb15862893d519e522ba876969..19f4eee7c72c799357492edb99d40270b4cd2f20 100644
+--- a/lib/screens/event_editor_screen.dart
++++ b/lib/screens/event_editor_screen.dart
+@@ -31,6 +31,7 @@ import '../widgets/mention_text.dart';
+ import '../widgets/backlinks_section.dart';
+ import '../utils/date_formatters.dart';
+ import '../utils/formatters.dart';
++import '../widgets/editor_ime_viewport.dart';
+ import '../widgets/editor_option_sheet.dart';
+ import '../utils/local_event_dates.dart';
+ import '../utils/week_start_utils.dart';
+@@ -248,6 +249,7 @@ class _EventEditorScreenState extends ConsumerState<EventEditorScreen> {
+         ? _EventEditorPalette(theme.brightness == Brightness.dark)
+         : null;
+     return Scaffold(
++      resizeToAvoidBottomInset: palette == null,
+       backgroundColor: palette?.canvas,
+       appBar: AppBar(
+         title: Text(
+diff --git a/lib/screens/expanded_event_editor.dart b/lib/screens/expanded_event_editor.dart
+index 01e44fa63f76038df771f875714fdc4003365d2f..1f7b11af2a7bcf16c79f05a891a237381c7111a2 100644
+--- a/lib/screens/expanded_event_editor.dart
++++ b/lib/screens/expanded_event_editor.dart
+@@ -64,12 +64,16 @@ extension _ExpandedEventEditor on _EventEditorScreenState {
+     );
+     final selected = _calendarDate(today);
+     final (first, last) = _calendarBounds(today);
++    const outerBottom = 12.0;
++    final safeBottom = MediaQuery.viewPaddingOf(context).bottom;
++    final bottomGap = safeBottom < outerBottom ? outerBottom : safeBottom;
+     return SafeArea(
+       top: false,
+-      minimum: const EdgeInsets.fromLTRB(16, 8, 16, 12),
++      maintainBottomViewPadding: true,
++      minimum: const EdgeInsets.fromLTRB(16, 8, 16, outerBottom),
+       child: LayoutBuilder(
+         builder: (context, size) {
+-          // Also keep the title reachable in a very short keyboard viewport.
++          // A genuinely short window needs an outer scroll view.
+           final short = size.maxHeight < 180;
+           final title = _buildTitleInput(palette: palette);
+           final panels = Row(
+@@ -80,6 +84,8 @@ extension _ExpandedEventEditor on _EventEditorScreenState {
+                 child: _EventEditorPanel(
+                   key: const ValueKey('v07-event-properties'),
+                   palette: palette,
++                  bottomGap: bottomGap,
++                  avoidIme: !short,
+                   child: _expandedFields(theme, palette, today, use24Hour),
+                 ),
+               ),
+@@ -89,6 +95,8 @@ extension _ExpandedEventEditor on _EventEditorScreenState {
+                 child: _EventEditorPanel(
+                   key: const ValueKey('v07-event-calendar'),
+                   palette: palette,
++                  bottomGap: bottomGap,
++                  avoidIme: !short,
+                   child: _EventCalendar(
+                     palette: palette,
+                     today: today,
+@@ -108,19 +116,16 @@ extension _ExpandedEventEditor on _EventEditorScreenState {
+               ),
+             ],
+           );
+-          return SingleChildScrollView(
+-            primary: false,
+-            physics: short ? null : const NeverScrollableScrollPhysics(),
+-            child: SizedBox(
+-              height: short ? 360 : size.maxHeight,
+-              child: Column(
+-                crossAxisAlignment: CrossAxisAlignment.stretch,
+-                children: [
+-                  title,
+-                  const SizedBox(height: 14),
+-                  Expanded(child: panels),
+-                ],
+-              ),
++          final body = Column(
++            crossAxisAlignment: CrossAxisAlignment.stretch,
++            children: [title, const SizedBox(height: 14), Expanded(child: panels)],
++          );
++          if (!short) return body;
++          return EditorImeViewport(
++            bottomGap: bottomGap,
++            child: SingleChildScrollView(
++              primary: false,
++              child: SizedBox(height: 360, child: body),
+             ),
+           );
+         },
+@@ -319,9 +324,17 @@ extension _ExpandedEventEditor on _EventEditorScreenState {
+ }
+ 
+ class _EventEditorPanel extends StatelessWidget {
+-  const _EventEditorPanel({super.key, required this.palette, required this.child});
++  const _EventEditorPanel({
++    super.key,
++    required this.palette,
++    required this.bottomGap,
++    required this.avoidIme,
++    required this.child,
++  });
+ 
+   final _EventEditorPalette palette;
++  final double bottomGap;
++  final bool avoidIme;
+   final Widget child;
+ 
+   @override
+@@ -332,10 +345,14 @@ class _EventEditorPanel extends StatelessWidget {
+       side: BorderSide(color: palette.outline),
+     ),
+     clipBehavior: Clip.antiAlias,
+-    child: SingleChildScrollView(
+-      primary: false,
+-      padding: const EdgeInsets.all(15),
+-      child: child,
++    child: EditorImeViewport(
++      bottomGap: bottomGap,
++      enabled: avoidIme,
++      child: SingleChildScrollView(
++        primary: false,
++        padding: const EdgeInsets.all(15),
++        child: child,
++      ),
+     ),
+   );
+ }
+diff --git a/lib/screens/task_editor_screen.dart b/lib/screens/task_editor_screen.dart
+index aca9ece38a0e990f7cbef08cfebe17d1d8c667b9..e4d39292fecb954e8a8e49990f9a8d721b5cb67f 100644
+--- a/lib/screens/task_editor_screen.dart
++++ b/lib/screens/task_editor_screen.dart
+@@ -30,6 +30,7 @@ import '../widgets/mention_autocomplete_popup.dart';
+ import '../widgets/mention_text.dart';
+ import '../widgets/backlinks_section.dart';
+ import '../utils/date_formatters.dart';
++import '../widgets/editor_ime_viewport.dart';
+ import '../widgets/editor_option_sheet.dart';
+ import '../utils/week_start_utils.dart';
+ import '../utils/mention_parser.dart';
+@@ -394,6 +395,7 @@ class _TaskEditorScreenState extends ConsumerState<TaskEditorScreen> {
+         ? _ExpandedTaskPalette(theme.brightness == Brightness.dark)
+         : null;
+     final scaffold = Scaffold(
++      resizeToAvoidBottomInset: !expanded,
+       backgroundColor: palette?.canvas,
+       appBar: AppBar(
+         centerTitle: expanded ? true : null,
+@@ -520,12 +522,14 @@ class _TaskEditorScreenState extends ConsumerState<TaskEditorScreen> {
+     _ExpandedTaskPalette palette,
+   ) {
+     final title = _buildTitleInput(palette: palette);
+-    final panels = Row(
++    const outerBottom = 12.0;
++    final bottomGap = outerBottom + MediaQuery.viewPaddingOf(context).bottom;
++    Widget buildPanels(bool short) => Row(
+       crossAxisAlignment: CrossAxisAlignment.stretch,
+       children: [
+         Expanded(
+           flex: 48,
+-          child: _editorPanel(palette, 'left', [
++          child: _editorPanel(palette, 'left', bottomGap, !short, [
+             _sectionHeading(theme, '备注', detail: '选填', inlineDetail: true),
+             const SizedBox(height: 8),
+             _buildNotesInput(palette: palette),
+@@ -545,6 +549,8 @@ class _TaskEditorScreenState extends ConsumerState<TaskEditorScreen> {
+           child: _editorPanel(
+             palette,
+             'right',
++            bottomGap,
++            !short,
+             _expandedSchedule(theme, palette),
+           ),
+         ),
+@@ -552,22 +558,25 @@ class _TaskEditorScreenState extends ConsumerState<TaskEditorScreen> {
+     );
+     return SafeArea(
+       top: false,
++      maintainBottomViewPadding: true,
+       child: Padding(
+-        padding: const EdgeInsets.fromLTRB(16, 6, 16, 12),
++        padding: const EdgeInsets.fromLTRB(16, 6, 16, outerBottom),
+         child: LayoutBuilder(
+           builder: (context, constraints) {
+             const gap = SizedBox(height: 12);
+-            // A short landscape window can shrink to less than the title
+-            // field after opening the keyboard. Let it scroll in that case.
++            // Only a real window resize can switch to whole-page scrolling.
+             final minHeight = 132 * MediaQuery.textScalerOf(context).scale(1);
+             if (constraints.maxHeight < minHeight) {
+-              return SingleChildScrollView(
+-                child: Column(
+-                  children: [
+-                    title,
+-                    gap,
+-                    SizedBox(height: 200, child: panels),
+-                  ],
++              return EditorImeViewport(
++                bottomGap: bottomGap,
++                child: SingleChildScrollView(
++                  child: Column(
++                    children: [
++                      title,
++                      gap,
++                      SizedBox(height: 200, child: buildPanels(true)),
++                    ],
++                  ),
+                 ),
+               );
+             }
+@@ -575,7 +584,7 @@ class _TaskEditorScreenState extends ConsumerState<TaskEditorScreen> {
+               children: [
+                 title,
+                 gap,
+-                Expanded(child: panels),
++                Expanded(child: buildPanels(false)),
+               ],
+             );
+           },
+@@ -587,6 +596,8 @@ class _TaskEditorScreenState extends ConsumerState<TaskEditorScreen> {
+   Widget _editorPanel(
+     _ExpandedTaskPalette palette,
+     String side,
++    double bottomGap,
++    bool avoidIme,
+     List<Widget> children,
+   ) {
+     final radius = BorderRadius.circular(20);
+@@ -597,13 +608,17 @@ class _TaskEditorScreenState extends ConsumerState<TaskEditorScreen> {
+         side: BorderSide(color: palette.outline),
+       ),
+       clipBehavior: Clip.antiAlias,
+-      child: SingleChildScrollView(
++      child: EditorImeViewport(
+         key: ValueKey('v06-task-$side'),
+-        primary: false,
+-        padding: const EdgeInsets.all(14),
+-        child: Column(
+-          crossAxisAlignment: CrossAxisAlignment.stretch,
+-          children: children,
++        bottomGap: bottomGap,
++        enabled: avoidIme,
++        child: SingleChildScrollView(
++          primary: false,
++          padding: const EdgeInsets.all(14),
++          child: Column(
++            crossAxisAlignment: CrossAxisAlignment.stretch,
++            children: children,
++          ),
+         ),
+       ),
+     );
+diff --git a/lib/widgets/editor_ime_viewport.dart b/lib/widgets/editor_ime_viewport.dart
+new file mode 100644
+index 0000000000000000000000000000000000000000..df7b9e9e5e27c12d717a17e630a1fdd84013ef06
+--- /dev/null
++++ b/lib/widgets/editor_ime_viewport.dart
+@@ -0,0 +1,35 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++
++import 'package:flutter/material.dart';
++
++/// Limits the *visible scroll viewport*, not the panel or its content, to the
++/// area above the keyboard. The scroll view automatically gains the missing
++/// extent, and Flutter's own EditableText.showOnScreen handles caret changes
++/// and focused fields without a second scroll controller or animation.
++class EditorImeViewport extends StatelessWidget {
++  const EditorImeViewport({
++    super.key,
++    required this.bottomGap,
++    this.enabled = true,
++    required this.child,
++  });
++
++  /// Distance from the bottom of this viewport when unobstructed to the
++  /// window bottom (static safe area and editor margins).
++  final double bottomGap;
++  final bool enabled;
++  final Widget child;
++
++  @override
++  Widget build(BuildContext context) {
++    if (!enabled) return child;
++    final inset = MediaQuery.viewInsetsOf(context).bottom;
++    final overlap = (inset - bottomGap).clamp(0.0, double.infinity);
++    return Padding(
++      // Inside the fixed card so its outer bounds and decoration stay intact.
++      // A vertical scroll view still lays out its child at unbounded height.
++      padding: EdgeInsets.only(bottom: overlap),
++      child: child,
++    );
++  }
++}
+diff --git a/test/v08_editor_ime_test.dart b/test/v08_editor_ime_test.dart
+new file mode 100644
+index 0000000000000000000000000000000000000000..c04e1bcb65470c9df83e26a8295a42ddfad7f9cb
+--- /dev/null
++++ b/test/v08_editor_ime_test.dart
+@@ -0,0 +1,397 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++
++import 'package:flutter/material.dart';
++import 'package:flutter/rendering.dart';
++import 'package:flutter_riverpod/flutter_riverpod.dart';
++import 'package:flutter_test/flutter_test.dart';
++import 'package:intl/date_symbol_data_local.dart';
++import 'package:trudido/models/event.dart';
++import 'package:trudido/models/folder.dart';
++import 'package:trudido/models/todo.dart';
++import 'package:trudido/providers/app_providers.dart';
++import 'package:trudido/providers/clock.dart';
++import 'package:trudido/providers/notes_providers.dart';
++import 'package:trudido/screens/event_editor_screen.dart';
++import 'package:trudido/screens/task_editor_screen.dart';
++import 'package:trudido/services/folder_provider.dart';
++
++const _wide = Size(680, 620);
++const _compact = Size(360, 620);
++const _safeTop = 28.0;
++const _safeBottom = 24.0;
++const _imeSteps = [120.0, 270.0, 360.0, 390.0, 270.0];
++const _draft = 'Draft kept across real size changes';
++const _note = 'First line\nSecond line\nDraft note';
++const _tag = 'ime draft tag';
++const _folder = 'Office';
++final _today = DateTime(2026, 12, 19);
++
++class _Folders extends FolderNotifier {
++  @override
++  AsyncValue<List<Folder>> build() =>
++      AsyncData([Folder(id: 'ime-folder', name: _folder, color: 0xff2979ff)]);
++}
++
++// Use the public V06/V07 editor keys, not the IME wrapper or its controller.
++enum _Editor {
++  task('v06-task', 'left', 'right'),
++  event('v07-event', 'properties', 'calendar');
++
++  const _Editor(this.prefix, this.leftName, this.rightName);
++  final String prefix;
++  final String leftName;
++  final String rightName;
++
++  Finder key(String name) => find.byKey(ValueKey('$prefix-$name'));
++  Finder get left => key(leftName);
++  Finder get right => key(rightName);
++  Finder get save => this == event ? key('save') : find.text('保存');
++  Finder editable(String name) =>
++      find.descendant(of: key(name), matching: find.byType(EditableText));
++
++  Widget screen(bool edit) => switch (this) {
++    task => TaskEditorScreen(
++      presetDueDate: _today,
++      todo: edit
++          ? Todo(id: 'ime-task', text: 'Existing task', dueDate: _today)
++          : null,
++    ),
++    event => EventEditorScreen(
++      presetDate: _today,
++      event: edit
++          ? Event(
++              id: 'ime-event',
++              text: 'Existing event',
++              startDateTime: _today,
++              endDateTime: _today,
++            )
++          : null,
++    ),
++  };
++}
++
++Future<void> _mount(WidgetTester tester, _Editor editor, bool edit) async {
++  tester.view.devicePixelRatio = 1;
++  tester.view.physicalSize = _wide;
++  tester.view.viewPadding = const FakeViewPadding(
++    top: _safeTop,
++    bottom: _safeBottom,
++  );
++  addTearDown(tester.view.resetDevicePixelRatio);
++  addTearDown(tester.view.resetPhysicalSize);
++  addTearDown(tester.view.resetPadding);
++  addTearDown(tester.view.resetViewPadding);
++  addTearDown(tester.view.resetViewInsets);
++  final container = ProviderContainer(
++    overrides: [
++      clockProvider.overrideWithValue(FixedClock(_today)),
++      folderNotifierProvider.overrideWith(_Folders.new),
++      tasksProvider.overrideWithBuild((_, _) => const []),
++      notesProvider.overrideWithBuild((_, _) => const []),
++      eventsProvider.overrideWithBuild(
++        (_, _) => [
++          // Keep the calendar scrollable even without the keyboard.
++          for (var index = 0; index < 12; index++)
++            Event(
++              id: 'ime-agenda-$index',
++              text: 'Appointment $index',
++              startDateTime: _today.add(Duration(hours: index + 8)),
++              endDateTime: _today.add(Duration(hours: index + 9)),
++            ),
++        ],
++      ),
++      eventsLoadStateProvider.overrideWithValue(const AsyncData(null)),
++    ],
++  );
++  addTearDown(container.dispose);
++  await _setIme(tester, 0);
++  await tester.pumpWidget(
++    UncontrolledProviderScope(
++      container: container,
++      child: MaterialApp(home: editor.screen(edit)),
++    ),
++  );
++  await tester.pumpAndSettle();
++}
++
++Future<void> _setIme(WidgetTester tester, double inset) async {
++  tester.view.viewInsets = FakeViewPadding(bottom: inset);
++  tester.view.padding = FakeViewPadding(
++    top: _safeTop,
++    bottom: inset < _safeBottom ? _safeBottom - inset : 0,
++  );
++  await tester.pumpAndSettle();
++}
++
++// Choose the pane's outer vertical Scrollable, not a nested multiline field.
++Finder _scrollable(Finder pane) => find
++    .descendant(
++      of: pane,
++      matching: find.byWidgetPredicate(
++        (widget) =>
++            widget is Scrollable && widget.axisDirection == AxisDirection.down,
++      ),
++    )
++    .first;
++
++ScrollPosition _position(WidgetTester tester, Finder pane) =>
++    tester.state<ScrollableState>(_scrollable(pane)).position;
++
++Future<void> _scrollUp(WidgetTester tester, Finder pane) async {
++  final viewport = tester.getRect(_scrollable(pane));
++  // Start in the pane's inner gutter, away from text inputs that can
++  // consume the drag in their own nested scroll views.
++  await tester.dragFrom(
++    viewport.centerLeft + const Offset(8, 0),
++    const Offset(0, -105),
++  );
++  await tester.pumpAndSettle();
++}
++
++Future<void> _tapVisible(WidgetTester tester, Finder target) async {
++  expect(target.hitTestable(), findsOneWidget);
++  await tester.tap(target);
++  await tester.pumpAndSettle();
++}
++
++Future<void> _enter(WidgetTester tester, Finder field, String value) async {
++  // Set up the starting pose before changing any metrics. No ensureVisible
++  // after an IME step: that would conceal a caret-reveal regression.
++  await tester.ensureVisible(field);
++  await tester.pumpAndSettle();
++  expect(field.hitTestable(), findsOneWidget);
++  await tester.enterText(field, value);
++  await tester.pumpAndSettle();
++}
++
++RenderEditable _renderEditable(WidgetTester tester, Finder field) =>
++    tester.state<EditableTextState>(field).renderEditable;
++
++Rect _caretRect(WidgetTester tester, Finder field) {
++  final selection = tester.widget<EditableText>(field).controller.selection;
++  expect(selection.isValid && selection.isCollapsed, isTrue);
++  final render = _renderEditable(tester, field);
++  final local = render.getLocalRectForCaret(selection.extent);
++  return Rect.fromPoints(
++    render.localToGlobal(local.topLeft),
++    render.localToGlobal(local.bottomRight),
++  );
++}
++
++void _expectCaretVisible(WidgetTester tester, Finder field, double inset) {
++  final caret = _caretRect(tester, field);
++  expect(tester.widget<EditableText>(field).focusNode.hasFocus, isTrue);
++  expect(
++    caret.bottom,
++    lessThanOrEqualTo(_wide.height - inset + 0.5),
++    reason: 'caret $caret at IME inset $inset',
++  );
++  // Geometry alone can pass for a caret scrolled above a clipping edge.
++  expect(
++    tester.hitTestOnBinding(caret.center).path.map((hit) => hit.target),
++    contains(_renderEditable(tester, field)),
++    reason: 'caret $caret must not be clipped at inset $inset',
++  );
++}
++
++List<Rect> _bounds(WidgetTester tester, _Editor editor) => [
++  tester.getRect(editor.key('title')),
++  tester.getRect(editor.save),
++  tester.getRect(editor.left),
++  tester.getRect(editor.right),
++];
++
++void main() {
++  setUpAll(() => initializeDateFormatting('zh_CN'));
++
++  for (final editor in _Editor.values) {
++    testWidgets(
++      '${editor.name}: title IME leaves panes still; multiline caret follows focus',
++      (tester) async {
++        await _mount(tester, editor, false);
++        final title = editor.editable('title');
++        await _enter(tester, title, _draft);
++        final panes = [editor.left, editor.right];
++        final offsets = [
++          for (final pane in panes) _position(tester, pane).pixels,
++        ];
++        final bounds = _bounds(tester, editor);
++        const inset = 280.0;
++        await _setIme(tester, inset);
++        _expectCaretVisible(tester, title, inset);
++        expect(_bounds(tester, editor), bounds);
++        expect([
++          for (final pane in panes) _position(tester, pane).pixels,
++        ], offsets);
++
++        // Tap the visible portion of Notes with the keyboard already open.
++        // Do not call ensureVisible or alter insets to reveal the new caret.
++        final notes = editor.editable('notes');
++        Rect visibleNotes() => tester
++            .getRect(notes)
++            .intersect(tester.getRect(_scrollable(editor.left)));
++        for (var drag = 0; drag < 5 && visibleNotes().height < 24; drag++) {
++          await _scrollUp(tester, editor.left);
++        }
++        expect(visibleNotes().height, greaterThanOrEqualTo(24));
++        await tester.tapAt(visibleNotes().center);
++        await tester.pumpAndSettle();
++        expect(tester.widget<EditableText>(notes).focusNode.hasFocus, isTrue);
++        final longNote = List.generate(
++          20,
++          (line) => 'Draft line $line',
++        ).join('\n');
++        tester.testTextInput.enterText(longNote);
++        await tester.pumpAndSettle();
++        expect(
++          tester.widget<EditableText>(notes).controller.selection.extentOffset,
++          longNote.length,
++        );
++        _expectCaretVisible(tester, notes, inset);
++        expect(_position(tester, editor.right).pixels, offsets.last);
++        expect(_bounds(tester, editor), bounds);
++        expect(tester.takeException(), isNull);
++      },
++    );
++
++    for (final edit in [false, true]) {
++      testWidgets(
++        '${editor.name} ${edit ? 'edit' : 'create'}: expanded IME protects the caret without moving the cards',
++        (tester) async {
++          await _mount(tester, editor, edit);
++          if (editor == _Editor.task) {
++            // A timed task (with duration) has a scrollable schedule pane.
++            await _tapVisible(
++              tester,
++              find.byKey(const ValueKey('v061-segment-time-0')),
++            );
++            await _tapVisible(
++              tester,
++              find.byKey(const ValueKey('v061-segment-duration-1')),
++            );
++          }
++          if (edit) {
++            expect(
++              tester
++                  .widget<EditableText>(editor.editable('title'))
++                  .controller
++                  .text,
++              'Existing ${editor.name}',
++            );
++          }
++          await _enter(tester, editor.editable('title'), _draft);
++          await _enter(tester, editor.editable('notes'), _note);
++          final tags = editor.editable('tags');
++          await _enter(tester, tags, _tag);
++          expect(tester.testTextInput.isVisible, isTrue);
++          final right = _position(tester, editor.right);
++          expect(right.maxScrollExtent, greaterThan(0));
++          right.jumpTo(right.maxScrollExtent / 2);
++          await tester.pumpAndSettle();
++          final rightOffset = right.pixels;
++          final normalBounds = _bounds(tester, editor);
++          final normalExtents = [
++            for (final pane in [editor.left, editor.right])
++              _position(tester, pane).maxScrollExtent,
++          ];
++          expect(
++            _caretRect(tester, tags).bottom,
++            greaterThan(_wide.height - _imeSteps[3]),
++          );
++
++          for (final inset in _imeSteps) {
++            await _setIme(tester, inset);
++            _expectCaretVisible(tester, tags, inset);
++            expect(
++              _bounds(tester, editor),
++              normalBounds,
++              reason: 'title/save/left/right at inset $inset',
++            );
++            expect(editor.key('title').hitTestable(), findsOneWidget);
++            expect(editor.save.hitTestable(), findsOneWidget);
++            expect(
++              _position(tester, editor.right).pixels,
++              closeTo(rightOffset, 0.5),
++              reason: 'only the focused pane may auto-scroll at inset $inset',
++            );
++            expect(tester.takeException(), isNull);
++          }
++
++          final (pane, option) = switch (editor) {
++            _Editor.task => (
++              editor.right,
++              find.descendant(of: editor.right, matching: find.text('重复')),
++            ),
++            _Editor.event => (
++              editor.left,
++              find.widgetWithText(FilterChip, _folder),
++            ),
++          };
++          // Exercise user scrolling and a real control while the IME inset
++          // remains applied. The control must start out below the cutoff.
++          final cutoff = _wide.height - _imeSteps.last;
++          final position = _position(tester, pane);
++          position.jumpTo(position.minScrollExtent);
++          await tester.pumpAndSettle();
++          expect(tester.getCenter(option).dy, greaterThan(cutoff));
++          for (
++            var drag = 0;
++            drag < 8 && tester.getRect(option).bottom > cutoff + 0.5;
++            drag++
++          ) {
++            await _scrollUp(tester, pane);
++          }
++          expect(
++            tester.getRect(option).bottom,
++            lessThanOrEqualTo(cutoff + 0.5),
++          );
++          await _tapVisible(tester, option);
++          if (editor == _Editor.task) {
++            expect(find.text('每天'), findsOneWidget);
++            await tester.binding.handlePopRoute();
++            await tester.pumpAndSettle();
++          } else {
++            expect(tester.widget<FilterChip>(option).selected, isTrue);
++          }
++
++          FocusManager.instance.primaryFocus?.unfocus();
++          await _setIme(tester, 0);
++          expect(_bounds(tester, editor), normalBounds);
++          for (final (index, pane) in [editor.left, editor.right].indexed) {
++            final position = _position(tester, pane);
++            expect(
++              position.maxScrollExtent,
++              closeTo(normalExtents[index], 0.5),
++              reason: 'no keyboard-created scroll tail remains in pane $index',
++            );
++            expect(
++              position.pixels,
++              lessThanOrEqualTo(position.maxScrollExtent + 0.5),
++            );
++          }
++
++          // A real width change can switch layouts, but must not reset drafts.
++          for (final size in [_compact, _wide]) {
++            tester.view.physicalSize = size;
++            await tester.pumpAndSettle();
++            expect(editor.right, size == _wide ? findsOneWidget : findsNothing);
++            for (final (field, value) in [
++              ('title', _draft),
++              ('notes', _note),
++              ('tags', _tag),
++            ]) {
++              expect(
++                tester
++                    .widget<EditableText>(editor.editable(field))
++                    .controller
++                    .text,
++                value,
++              );
++            }
++            expect(tester.takeException(), isNull);
++          }
++        },
++      );
++    }
++  }
++}
