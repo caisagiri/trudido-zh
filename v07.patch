@@ -1271,3 +1271,22 @@ index 0000000000000000000000000000000000000000..b75b352cb0a88b0272a40d078d84522b
 +    expect(tester.takeException(), isNull);
 +  });
 +}
+diff --git a/test/v051_editor_persistence_test.dart b/test/v051_editor_persistence_test.dart
+index 7097edd44c917e8fe7b87667fa7d877bf629ebd8..52187284c7a939505cbfd46c20263328a4d31ba6 100644
+--- a/test/v051_editor_persistence_test.dart
++++ b/test/v051_editor_persistence_test.dart
+@@ -223,6 +223,14 @@ void main() {
+     expect(taskRepo.tasks.single.id, task.id);
+     expect(taskRepo.tasks.single.text, 'Edited task');
+ 
++    // The expanded calendar starts loading during build. Start and finish that
++    // real Hive load outside FakeAsync before mounting the editor: _save waits
++    // for the route pop in runAsync, where FakeAsync microtasks cannot progress.
++    await tester.runAsync(() async {
++      await container.read(eventsProvider.notifier).ensureLoaded();
++      expect(container.read(eventsLoadStateProvider), isA<AsyncData<void>>());
++    });
++
+     await _save(
+       tester,
+       routes,
